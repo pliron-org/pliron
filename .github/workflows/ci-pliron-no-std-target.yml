@@ -1,0 +1,29 @@
+name: "CI: pliron (bare-metal no_std target)"
+
+on:
+  push:
+    branches: [ "master" ]
+  pull_request:
+    branches: [ "master" ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build pliron for aarch64-unknown-none
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-unknown-none,x86_64-unknown-none
+
+    - uses: Swatinem/rust-cache@v2
+
+    - name: Build pliron (no_std, no default features)
+      run: RUSTFLAGS="-D warnings" cargo build -p pliron --lib --no-default-features --target aarch64-unknown-none --verbose
+
+    - name: Clippy pliron (no_std, no default features)
+      run: cargo clippy -p pliron --lib --no-default-features --target aarch64-unknown-none -- -D warnings
