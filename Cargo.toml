@@ -25,7 +25,13 @@ keywords = ["pliron", "llvm", "mlir", "compiler"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-std = ["dep:utf8-chars"]
+std = [
+    "dep:utf8-chars",
+    "awint/std",
+    "combine/std",
+    "hi_sparse_bitset/std",
+    "thiserror/std",
+]
 default = ["std"]
 
 [dependencies]
@@ -67,7 +73,7 @@ pliron-llvm = { path = "./pliron-llvm" }
 wasm-bindgen-test = "0.3.80"
 
 [workspace.dependencies]
-awint = "0.19.0"
+awint = { version = "0.19.0", default-features = false, features = ["alloc"] }
 bitflags = "2.13.2"
 rustc_apfloat = "0.2.3"
 assert_cmd = "2.2.2"
@@ -76,22 +82,22 @@ expect-test = "1.5.1"
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
 prettyplease = "0.3.0"
-rustc-hash = "2.1.3"
+rustc-hash = { version = "2.1.3", default-features = false }
 hashbrown = "0.17.1"
 indexmap = { version = "2.14.2", default-features = false }
 smallvec = { version = "1.16.4", default-features = false }
-combine = "4.6.9"
-thiserror = "2.0.21"
+combine = { version = "4.6.10", default-features = false, features = ["alloc"] }
+thiserror = { version = "2.0.21", default-features = false }
 tempfile = "3.27.0"
-log = { version = "0.4.35" }
+log = { version = "0.4.35", default-features = false }
 env_logger = "0.11.11"
 cargo-manifest = "0.21.0"
 which = "8.0.6"
-hi_sparse_bitset = "0.10.0"
+hi_sparse_bitset = { version = "0.10.0", default-features = false, features = ["simd"] }
 utf8-chars = "3.0.7"
-slotmap = "1.1.1"
+slotmap = { version = "1.1.1", default-features = false }
 once_vec = "0.4.0"
-downcast-rs = "2.0.2"
+downcast-rs = { version = "2.0.2", default-features = false }
 dyn-clone = "1.0.20"
 
 [[example]]
