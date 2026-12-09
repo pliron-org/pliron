@@ -39,19 +39,6 @@ jobs:
         sudo ./llvm.sh 23 all
         sudo chown -R "$(id -u):$(id -g)" ~/.cache/apt-archives
 
-    # `--all-targets` pulls in pliron-llvm as a dev-dependency and
-    # pliron-llvm's default (llvm-sys -> std) feature unifies `std` back on for
-    # pliron, even under `--no-default-features`. So those steps don't actually
-    # exercise a std-free pliron. Just `--lib` doesn't need dev-dependencies,
-    # so it genuinely checks the no_std build.
-    - name: Clippy pliron (true no_std lib check) - no default features
-      run: cargo clippy -p pliron --lib --no-default-features -- -D warnings
-
-    # Same as the previous one
-    - name: Build pliron (true no_std lib check) - no default features
-      run: RUSTFLAGS="-D warnings" cargo build -p pliron --lib --no-default-features --verbose
-
-    # Now with all targets
     - name: Clippy pliron - no default features
       run: cargo clippy -p pliron --all-targets --no-default-features -- -D warnings
 
@@ -63,3 +50,30 @@ jobs:
 
     - name: Documentation pliron - no default features
       run: RUSTDOCFLAGS="-D warnings" cargo doc -p pliron --no-default-features --verbose
+
+  # The `build` tests above don't guarantee `no_std`:
+  #   1. pliron-llvm (needed by the tests) enables `std` through its default
+  #      features.
+  #   2. A dependency that uses `std` builds fine on hosts where `std` is
+  #      available.
+  # So this job:
+  #   1. builds only the library (`--lib`).
+  #   2. builds for a bare-metal target (`aarch64-unknown-none`),
+  #      where `std` isn't available.
+  bare-metal:
+    name: Build pliron for aarch64-unknown-none
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: aarch64-unknown-none
+
+    - uses: Swatinem/rust-cache@v2
+
+    - name: Clippy pliron - no_std target
+      run: cargo clippy -p pliron --lib --no-default-features --target aarch64-unknown-none -- -D warnings
+
+    - name: Build pliron - no_std target
+      run: RUSTFLAGS="-D warnings" cargo build -p pliron --lib --no-default-features --target aarch64-unknown-none --verbose
