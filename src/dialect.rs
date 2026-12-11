@@ -3,6 +3,7 @@
 
 //! [Dialect]s are a mechanism to group related [Op](crate::op::Op)s, [Type](crate::type::Type)s
 //! and [Attribute](crate::attribute::Attribute)s.
+use alloc::vec::Vec;
 use core::fmt::Display;
 
 use crate::{
@@ -20,7 +21,7 @@ use crate::{
 };
 
 /// Dialect name: Safe wrapper around a String.
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DialectName(Identifier);
 
 impl DialectName {
@@ -151,6 +152,28 @@ impl Dialect {
     pub fn name(&self) -> &DialectName {
         &self.name
     }
+
+    /// [OpId]s of ops in this dialect, sorted.
+    pub fn op_ids(&self) -> impl Iterator<Item = &OpId> + '_ {
+        sorted(self.ops.unstable_keys())
+    }
+
+    /// [TypeId]s of types in this dialect, sorted.
+    pub fn type_ids(&self) -> impl Iterator<Item = &TypeId> + '_ {
+        sorted(self.types.unstable_keys())
+    }
+
+    /// [AttrId]s of attributes in this dialect, sorted.
+    pub fn attr_ids(&self) -> impl Iterator<Item = &AttrId> + '_ {
+        sorted(self.attributes.unstable_keys())
+    }
+}
+
+/// Items of `items`, sorted.
+fn sorted<'a, T: Ord + 'a>(items: impl Iterator<Item = &'a T>) -> impl Iterator<Item = &'a T> {
+    let mut items: Vec<_> = items.collect();
+    items.sort();
+    items.into_iter()
 }
 
 #[cfg(test)]
@@ -159,10 +182,14 @@ mod test {
     use expect_test::expect;
 
     use crate::{
+        attribute::Attribute,
+        builtin::{attributes::StringAttr, ops::ModuleOp, types::IntegerType},
         context::Context,
+        op::Op,
         parsable::{Parsable, parse_from_str},
         printable::Printable,
         result::ExpectOk,
+        r#type::Type,
     };
 
     use super::*;
@@ -187,5 +214,20 @@ mod test {
 
         let parsed = parse_from_str(DialectName::parser(()), &mut ctx, "builtin").expect_ok(&ctx);
         assert_eq!(parsed.disp(&ctx).to_string(), "builtin");
+
+        // Check that the parsed dialect lists its own ops, types and attributes, sorted.
+        let builtin = ctx.get_dialect(&parsed).unwrap();
+        let op_ids: Vec<_> = builtin.op_ids().collect();
+        assert!(op_ids.contains(&&ModuleOp::get_opid_static()));
+        assert!(op_ids.iter().all(|id| id.dialect == parsed));
+        assert!(op_ids.is_sorted());
+        let type_ids: Vec<_> = builtin.type_ids().collect();
+        assert!(type_ids.contains(&&IntegerType::get_type_id_static()));
+        assert!(type_ids.iter().all(|id| id.dialect == parsed));
+        assert!(type_ids.is_sorted());
+        let attr_ids: Vec<_> = builtin.attr_ids().collect();
+        assert!(attr_ids.contains(&&StringAttr::get_attr_id_static()));
+        assert!(attr_ids.iter().all(|id| id.dialect == parsed));
+        assert!(attr_ids.is_sorted());
     }
 }

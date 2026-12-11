@@ -74,7 +74,7 @@ use crate::{
     utils::{table::HMap, trait_cast::impls_trait_static},
 };
 
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 /// An Op's name (not including it's dialect).
 pub struct OpName(Identifier);
 
@@ -152,7 +152,7 @@ impl Display for OpName {
 }
 
 /// A combination of an [Op]'s name and its dialect.
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OpId {
     pub dialect: DialectName,
     pub name: OpName,

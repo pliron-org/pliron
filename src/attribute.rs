@@ -583,7 +583,7 @@ pub fn attr_type(attr: &dyn Attribute, ctx: &Context) -> Option<TypeHandle> {
     attr_cast::<dyn TypedAttrInterface>(attr).map(|typed| typed.get_type(ctx))
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 /// An [Attribute]'s name (not including it's dialect).
 pub struct AttrName(Identifier);
 
@@ -661,7 +661,7 @@ impl TryFrom<String> for AttrName {
 }
 
 /// A combination of a Attr's name and its dialect.
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AttrId {
     pub dialect: DialectName,
     pub name: AttrName,
