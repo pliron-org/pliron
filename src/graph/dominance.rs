@@ -1714,6 +1714,48 @@ mod tests {
         assert!(dom_info.op_strictly_dominates_op(ctx, op_a, op_b));
         assert!(!dom_info.op_strictly_dominates_op(ctx, op_b, op_a));
         assert!(!dom_info.op_strictly_dominates_op(ctx, op_a, op_a));
+
+        // Order stays right as operations are inserted at the front, in the
+        // middle (more than fit between two cached positions), at the back,
+        // and moved within the block.
+        let new_op = |ctx: &mut Context| {
+            Operation::new(
+                ctx,
+                FuncOp::get_concrete_op_info(),
+                vec![],
+                vec![],
+                vec![],
+                0,
+            )
+        };
+        let assert_order = |ctx: &Context, dom_info: &mut super::DomInfo| {
+            let ops: Vec<_> = bb.deref(ctx).iter(ctx).collect();
+            for (i, &x) in ops.iter().enumerate() {
+                for (j, &y) in ops.iter().enumerate() {
+                    assert_eq!(dom_info.op_strictly_dominates_op(ctx, x, y), i < j);
+                }
+            }
+        };
+        let op_front = new_op(ctx);
+        op_front.insert_at_front(bb, ctx);
+        assert_order(ctx, &mut dom_info);
+        for _ in 0..8 {
+            let op_mid = new_op(ctx);
+            op_mid.insert_after(ctx, op_a);
+            assert!(dom_info.op_strictly_dominates_op(ctx, op_a, op_mid));
+            assert!(dom_info.op_strictly_dominates_op(ctx, op_mid, op_b));
+        }
+        assert_order(ctx, &mut dom_info);
+        let op_back = new_op(ctx);
+        op_back.insert_at_back(bb, ctx);
+        assert_order(ctx, &mut dom_info);
+        op_a.unlink(ctx);
+        op_a.insert_at_back(bb, ctx);
+        assert!(dom_info.op_strictly_dominates_op(ctx, op_back, op_a));
+        assert_order(ctx, &mut dom_info);
+        op_back.unlink(ctx);
+        op_back.insert_before(ctx, op_front);
+        assert_order(ctx, &mut dom_info);
     }
 
     #[test]

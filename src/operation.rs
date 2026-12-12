@@ -6,7 +6,7 @@
 //! [Operation](https://mlir.llvm.org/docs/LangRef/#operations)
 
 use alloc::{string::ToString, vec, vec::Vec};
-use core::marker::PhantomData;
+use core::{cell::Cell, marker::PhantomData};
 use thiserror::Error;
 
 use crate::{
@@ -89,7 +89,6 @@ impl Typed for OpResult {
 }
 
 /// Links an [Operation] with other operations and the container [BasicBlock]
-#[derive(Default)]
 struct BlockLinks {
     /// Parent block of this operation.
     parent_block: Option<Ptr<BasicBlock>>,
@@ -97,7 +96,30 @@ struct BlockLinks {
     next_op: Option<Ptr<Operation>>,
     /// The previous operation in the basic block's list of operations.
     prev_op: Option<Ptr<Operation>>,
+    /// Position in the parent block, ordering this operation against the other
+    /// operations there that have one, or [INVALID_ORDER_INDEX].
+    /// Computed lazily, by [Operation::update_order_if_necessary].
+    order_index: Cell<u32>,
 }
+
+impl Default for BlockLinks {
+    fn default() -> Self {
+        BlockLinks {
+            parent_block: None,
+            next_op: None,
+            prev_op: None,
+            order_index: Cell::new(INVALID_ORDER_INDEX),
+        }
+    }
+}
+
+/// [BlockLinks::order_index] of an operation not yet ordered in its block.
+const INVALID_ORDER_INDEX: u32 = u32::MAX;
+
+/// Gap left between consecutive order indices when a block is renumbered,
+/// so that an operation inserted later can usually be ordered between its
+/// neighbours without renumbering the block.
+const ORDER_STRIDE: u32 = 5;
 
 /// Basic unit of execution. May or may not be in a [BasicBlock].
 pub struct Operation {
@@ -138,6 +160,7 @@ impl private::LinkedList for Operation {
     }
     fn set_container(&mut self, container: Option<Ptr<BasicBlock>>) {
         self.block_links.parent_block = container;
+        self.block_links.order_index.set(INVALID_ORDER_INDEX);
     }
 }
 
@@ -221,6 +244,66 @@ impl Operation {
     /// Get parent block.
     pub fn get_parent_block(&self) -> Option<Ptr<BasicBlock>> {
         self.block_links.parent_block
+    }
+
+    /// Does `op` come before `other` in their parent block?
+    /// Both must be in the same block. Amortized constant time.
+    pub(crate) fn is_before_in_block(
+        op: Ptr<Operation>,
+        other: Ptr<Operation>,
+        ctx: &Context,
+    ) -> bool {
+        Self::update_order_if_necessary(op, ctx);
+        Self::update_order_if_necessary(other, ctx);
+        // Read both only now: ordering `other` may have renumbered the block.
+        op.deref(ctx).block_links.order_index.get() < other.deref(ctx).block_links.order_index.get()
+    }
+
+    /// Give `op` an order index if it has none: between its neighbours' when
+    /// they have indices with room between them, otherwise by renumbering
+    /// its block.
+    fn update_order_if_necessary(op: Ptr<Operation>, ctx: &Context) {
+        let (prev, next, block) = {
+            let op_ref = op.deref(ctx);
+            if op_ref.block_links.order_index.get() != INVALID_ORDER_INDEX {
+                return;
+            }
+            let block = op_ref
+                .get_parent_block()
+                .expect("Operation outside a block has no order");
+            (op_ref.get_prev(), op_ref.get_next(), block)
+        };
+        let order = |op: Ptr<Operation>| {
+            Some(op.deref(ctx).block_links.order_index.get())
+                .filter(|&index| index != INVALID_ORDER_INDEX)
+        };
+        let index = match (prev, next) {
+            (None, None) => Some(ORDER_STRIDE),
+            (Some(prev), None) => order(prev).and_then(|prev| prev.checked_add(ORDER_STRIDE)),
+            (None, Some(next)) => order(next).filter(|&next| next > 0).map(|next| {
+                if next <= ORDER_STRIDE {
+                    next / 2
+                } else {
+                    ORDER_STRIDE
+                }
+            }),
+            (Some(prev), Some(next)) => order(prev)
+                .zip(order(next))
+                .filter(|(prev, next)| next - prev > 1)
+                .map(|(prev, next)| prev + (next - prev) / 2),
+        };
+        match index.filter(|&index| index != INVALID_ORDER_INDEX) {
+            Some(index) => op.deref(ctx).block_links.order_index.set(index),
+            None => Self::recompute_op_order(block, ctx),
+        }
+    }
+
+    /// Number the operations of `block` in order, [ORDER_STRIDE] apart.
+    fn recompute_op_order(block: Ptr<BasicBlock>, ctx: &Context) {
+        let indices = (ORDER_STRIDE..).step_by(ORDER_STRIDE as usize);
+        for (op, index) in block.iter(ctx).zip(indices) {
+            op.deref(ctx).block_links.order_index.set(index);
+        }
     }
 
     /// Get parent region.
