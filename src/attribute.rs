@@ -584,7 +584,7 @@ pub fn attr_type(attr: &dyn Attribute, ctx: &Context) -> Option<TypeHandle> {
 }
 
 #[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
-/// An [Attribute]'s name (not including it's dialect).
+/// An [Attribute]'s name (not including its dialect).
 pub struct AttrName(Identifier);
 
 impl AttrName {
@@ -660,7 +660,7 @@ impl TryFrom<String> for AttrName {
     }
 }
 
-/// A combination of a Attr's name and its dialect.
+/// A combination of an [Attribute]'s name and its dialect.
 #[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct AttrId {
     pub dialect: DialectName,

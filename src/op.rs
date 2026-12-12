@@ -75,7 +75,7 @@ use crate::{
 };
 
 #[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
-/// An Op's name (not including it's dialect).
+/// An Op's name (not including its dialect).
 pub struct OpName(Identifier);
 
 impl OpName {

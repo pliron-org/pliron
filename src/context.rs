@@ -88,11 +88,6 @@ impl Context {
         self.operations.is_empty() && self.basic_blocks.is_empty() && self.regions.is_empty()
     }
 
-    /// [Dialect] registered as `name`, if any.
-    pub fn get_dialect(&self, name: &DialectName) -> Option<&Dialect> {
-        self.dialects.get(name)
-    }
-
     /// Get a unique number for a new value.
     pub(crate) fn get_new_value_uid(&self) -> u64 {
         let uid = self.value_counter.get();

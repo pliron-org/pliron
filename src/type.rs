@@ -204,7 +204,7 @@ impl<T: Typed + ?Sized> Typed for Box<T> {
 }
 
 #[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
-/// A Type's name (not including it's dialect).
+/// A Type's name (not including its dialect).
 pub struct TypeName(Identifier);
 
 impl TypeName {
