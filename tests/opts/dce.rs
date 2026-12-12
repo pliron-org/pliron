@@ -400,17 +400,18 @@ fn dce_all_successor_operands_dead() -> Result<()> {
 #[test]
 fn dce_chain_of_dead_computations() -> Result<()> {
     // A chain of dead constants/branches where each dead result feeds into another dead context.
-    // Verify entire chain is eliminated.
+    // Verify that the entire chain is eliminated.
     let input = r#"
-    llvm.func @f: llvm.func <builtin.integer si64 () variadic = false> [] {
+    llvm.func @f: llvm.func <builtin.integer i64 () variadic = false> [] {
       ^entry():
-      dead1 = builtin.constant <builtin.integer <1: si64>> : builtin.integer si64;
-      dead2 = builtin.constant <builtin.integer <2: si64>> : builtin.integer si64;
-      dead3 = builtin.constant <builtin.integer <3: si64>> : builtin.integer si64;
-      live = builtin.constant <builtin.integer <99: si64>> : builtin.integer si64;
+      dead1 = builtin.constant <builtin.integer <1: i64>> : builtin.integer i64;
+      dead2 = builtin.constant <builtin.integer <2: i64>> : builtin.integer i64;
+      dead3 = builtin.constant <builtin.integer <3: i64>> : builtin.integer i64;
+      live = builtin.constant <builtin.integer <99: i64>> : builtin.integer i64;
       llvm.br ^exit(dead1, dead2, dead3)
 
-      ^exit(unused1: builtin.integer si64, unused2: builtin.integer si64, unused3: builtin.integer si64):
+      ^exit(used_twice: builtin.integer i64, unused2: builtin.integer i64, unused3: builtin.integer i64):
+      dead4 = llvm.add used_twice, used_twice <{nsw=false,nuw=false}> : builtin.integer i64;
       llvm.return live
     }
   "#;
@@ -421,11 +422,11 @@ fn dce_chain_of_dead_computations() -> Result<()> {
     // All dead constants should be eliminated.
     // The exit block should have no arguments (unused args should be removed).
     expect![[r#"
-        llvm.func @f: llvm.func <builtin.integer si64() variadic = false>
+        llvm.func @f: llvm.func <builtin.integer i64() variadic = false>
           [] 
         {
           ^entry_block1v1() !0:
-            live_v3 = builtin.constant <builtin.integer <99: si64>> : builtin.integer si64 !1;
+            live_v3 = builtin.constant <builtin.integer <99: i64>> : builtin.integer i64 !1;
             llvm.br ^exit_block3v1() !2
 
           ^exit_block3v1() !3:

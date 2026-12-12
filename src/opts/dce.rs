@@ -310,11 +310,13 @@ pub fn dce(op: Ptr<Operation>, ctx: &mut Context) -> Result<IRStatus> {
         let operands_of_dead = match dead {
             DCECandidate::BlockArg(arg) => {
                 let block = arg.defining_block().expect("Expected a block argument");
-                if erased_blocks.contains(&block) {
-                    // If the block is already erased, skip processing this block argument
+                let Some(opd_idx) = (!erased_blocks.contains(&block))
+                    .then(|| arg.try_find_index(ctx).ok())
+                    .flatten()
+                else {
+                    // `arg` or its containing block is already erased, so skip further processing.
                     continue;
-                }
-                let opd_idx = arg.find_index(ctx);
+                };
                 let successor_operands = block
                     .uses(ctx)
                     .iter()
@@ -337,7 +339,7 @@ pub fn dce(op: Ptr<Operation>, ctx: &mut Context) -> Result<IRStatus> {
             }
             DCECandidate::Op(dead_op) => {
                 if erased_ops.contains(&dead_op) {
-                    // If the operation is already erased, skip processing this operation
+                    // The operation is already erased, so skip further processing.
                     continue;
                 }
                 // Collect defining values before erasing this one
