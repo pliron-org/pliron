@@ -36,6 +36,7 @@ pub mod itable {
 
 /// Hash table without iteration support.
 pub mod htable {
+    use alloc::vec::Vec;
     use core::{fmt, hash::Hash};
 
     use hashbrown::Equivalent;
@@ -380,6 +381,34 @@ pub mod htable {
         pub fn unstable_values_mut(&mut self) -> impl Iterator<Item = &mut V> + '_ {
             self.0.values_mut()
         }
+
+        /// Get a key-sorted list of the map's key-value pairs.
+        pub fn sorted_entries(&self) -> Vec<(&K, &V)>
+        where
+            K: Ord,
+        {
+            let mut entries: Vec<_> = self.0.iter().collect();
+            entries.sort_unstable_by_key(|(k, _)| *k);
+            entries
+        }
+
+        /// Get a sorted list of the map's keys.
+        pub fn sorted_keys(&self) -> Vec<&K>
+        where
+            K: Ord,
+        {
+            let mut keys: Vec<_> = self.0.keys().collect();
+            keys.sort_unstable();
+            keys
+        }
+
+        /// Get a key-sorted list of the map's values.
+        pub fn sorted_values(&self) -> Vec<&V>
+        where
+            K: Ord,
+        {
+            self.sorted_entries().into_iter().map(|(_, v)| v).collect()
+        }
     }
 
     impl<K: Eq + Hash, V, Q> core::ops::Index<&Q> for HMap<K, V>
@@ -593,6 +622,16 @@ pub mod htable {
         pub fn unstable_iter(&self) -> impl Iterator<Item = &T> + '_ {
             self.0.iter()
         }
+
+        /// Get a sorted list of the set's elements.
+        pub fn sorted_elems(&self) -> Vec<&T>
+        where
+            T: Ord,
+        {
+            let mut elems: Vec<_> = self.0.iter().collect();
+            elems.sort_unstable();
+            elems
+        }
     }
 
     impl<T: Eq + Hash> Extend<T> for HSet<T> {
@@ -637,9 +676,7 @@ pub mod smalltable {
 
     use super::itable::{IMap, ISet};
 
-    /// Backing storage for a [SmallMap]: either up to `N` entries inline in
-    /// a flat, linearly-scanned array, or (once grown past `N` entries) a
-    /// heap-allocated [IMap].
+    /// Backing store for a [SmallMap]: up to `N` inline entries or a heap-allocated [IMap].
     enum MapRepr<K, V, const N: usize> {
         Inline(SmallVec<[(K, V); N]>),
         Spilled(Box<IMap<K, V>>),
@@ -649,9 +686,9 @@ pub mod smalltable {
     /// iteration order, optimized for the common case of very few entries.
     ///
     /// Up to `N` entries are stored inline, in a flat, linearly-scanned
-    /// array, with no heap allocation and no hashing. Once an insert
-    /// grows the map past `N` entries, it transparently and permanently
-    /// promotes itself to an [IMap]
+    /// array, without heap allocation or hashing. Once an insert grows
+    /// the map past `N` entries, the map is transparently and permanently
+    /// promoted to an [IMap].
     pub struct SmallMap<K, V, const N: usize>(MapRepr<K, V, N>);
 
     impl<K, V, const N: usize> Default for SmallMap<K, V, N> {
@@ -687,8 +724,9 @@ pub mod smalltable {
             self.len() == 0
         }
 
-        /// Clears the map, removing all key-value pairs. A previously
-        /// promoted map stays promoted; see the [SmallMap] documentation.
+        /// Clears the map, removing all key-value pairs.
+        ///
+        /// A previously promoted map continues to remain promoted.
         pub fn clear(&mut self) {
             match &mut self.0 {
                 MapRepr::Inline(v) => v.clear(),
@@ -1195,9 +1233,7 @@ pub mod smalltable {
         }
     }
 
-    /// Backing storage for a [SmallSet]: either up to `N` elements inline
-    /// in a flat, linearly-scanned array, or (once grown past `N`
-    /// elements) a heap-allocated [ISet].
+    /// Backing store for a [SmallSet]: up to `N` inline elements or a heap-allocated [ISet].
     enum SetRepr<T, const N: usize> {
         Inline(SmallVec<[T; N]>),
         Spilled(Box<ISet<T>>),
@@ -1206,10 +1242,10 @@ pub mod smalltable {
     /// A hash set, with a fast non-cryptographic hasher and deterministic
     /// iteration order, optimized for the common case of very few elements.
     ///
-    /// Up to `N` entries are stored inline, in a flat, linearly-scanned
-    /// array, with no heap allocation and no hashing. Once an insert
-    /// grows the set past `N` entries, it transparently and permanently
-    /// promotes itself to an [ISet]
+    /// Up to `N` elements are stored inline, in a flat, linearly-scanned
+    /// array, without heap allocation or hashing. Once an insert grows
+    /// the set past `N` elements, the set is transparently and permanently
+    /// promoted to an [ISet].
     pub struct SmallSet<T, const N: usize>(SetRepr<T, N>);
 
     impl<T, const N: usize> Default for SmallSet<T, N> {
@@ -1245,8 +1281,9 @@ pub mod smalltable {
             self.len() == 0
         }
 
-        /// Clears the set, removing all values. A previously promoted set
-        /// stays promoted; see the [SmallMap] documentation.
+        /// Clears the set, removing all values.
+        ///
+        /// A previously promoted set continues to remain promoted.
         pub fn clear(&mut self) {
             match &mut self.0 {
                 SetRepr::Inline(v) => v.clear(),
@@ -1665,6 +1702,13 @@ mod tests {
             for k in 0..10 {
                 assert_eq!(m.contains_key(&k), k % 2 == 0);
             }
+            assert_eq!(
+                m.sorted_entries(),
+                [(&0, &0), (&2, &4), (&4, &16), (&6, &36), (&8, &64)],
+                "sorted_entries"
+            );
+            assert_eq!(m.sorted_keys(), [&0, &2, &4, &6, &8], "sorted_keys");
+            assert_eq!(m.sorted_values(), [&0, &4, &16, &36, &64], "sorted_values");
         }
 
         #[test]
@@ -1722,6 +1766,7 @@ mod tests {
             for v in 0..10 {
                 assert_eq!(s.contains(&v), v % 2 == 0);
             }
+            assert_eq!(s.sorted_elems(), [&0, &2, &4, &6, &8]);
         }
 
         #[test]
@@ -1967,7 +2012,7 @@ mod tests {
             }
             assert!(!m.is_inline());
             m.retain(|k, _| k % 2 == 1);
-            // A promoted map stays promoted.
+            // A promoted map must continue to remain promoted.
             assert!(!m.is_inline());
             let mut keys: Vec<_> = m.keys().copied().collect();
             keys.sort();
@@ -2127,7 +2172,7 @@ mod tests {
             let mut s: SmallSet<i32, 2> = [1, 2, 3, 4].into_iter().collect();
             assert!(!s.is_inline());
             s.retain(|v| v % 2 == 1);
-            // A promoted set stays promoted.
+            // A promoted set must continue to remain promoted.
             assert!(!s.is_inline());
             let mut vals: Vec<_> = s.iter().copied().collect();
             vals.sort();

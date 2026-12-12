@@ -203,8 +203,8 @@ impl<T: Typed + ?Sized> Typed for Box<T> {
     }
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
-/// A Type's name (not including it's dialect).
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
+/// A Type's name (not including its dialect).
 pub struct TypeName(Identifier);
 
 impl TypeName {
@@ -281,7 +281,7 @@ impl Parsable for TypeName {
 }
 
 /// A combination of a Type's name and its dialect.
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct TypeId {
     pub dialect: DialectName,
     pub name: TypeName,

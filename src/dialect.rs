@@ -3,6 +3,8 @@
 
 //! [Dialect]s are a mechanism to group related [Op](crate::op::Op)s, [Type](crate::type::Type)s
 //! and [Attribute](crate::attribute::Attribute)s.
+
+use alloc::vec::Vec;
 use core::fmt::Display;
 
 use crate::{
@@ -20,7 +22,7 @@ use crate::{
 };
 
 /// Dialect name: Safe wrapper around a String.
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DialectName(Identifier);
 
 impl DialectName {
@@ -129,6 +131,18 @@ impl Dialect {
         ctx.dialects.get_mut(name).unwrap()
     }
 
+    /// Get a [Dialect] reference to `name`.
+    ///
+    /// Returns `None` if `name` is not registered in `ctx`.
+    pub fn get<'a>(ctx: &'a Context, name: &DialectName) -> Option<&'a Dialect> {
+        ctx.dialects.get(name)
+    }
+
+    /// Get a name-sorted list of all registered dialects.
+    pub fn sorted_all(ctx: &Context) -> Vec<&Dialect> {
+        ctx.dialects.sorted_values()
+    }
+
     /// Add an [Op](crate::op::Op) to this dialect.
     pub(crate) fn add_op(&mut self, op: OpId, op_parser: OpParserFn) {
         assert!(op.dialect == self.name);
@@ -150,6 +164,21 @@ impl Dialect {
     /// This Dialect's name.
     pub fn name(&self) -> &DialectName {
         &self.name
+    }
+
+    /// Get a sorted list of all [OpId]s in this dialect.
+    pub fn op_ids(&self) -> Vec<&OpId> {
+        self.ops.sorted_keys()
+    }
+
+    /// Get a sorted list of all [TypeId]s in this dialect.
+    pub fn type_ids(&self) -> Vec<&TypeId> {
+        self.types.sorted_keys()
+    }
+
+    /// Get a sorted list of all [AttrId]s in this dialect.
+    pub fn attr_ids(&self) -> Vec<&AttrId> {
+        self.attributes.sorted_keys()
     }
 }
 
