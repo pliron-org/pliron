@@ -128,9 +128,10 @@ impl OpOrderAnalysis {
             return positions;
         }
 
-        // Operations without a position around `op`, in block order,
-        // and the positions of the nearest numbered operations around them.
+        // `unnumbered = x_1, ..., x_k`: the longest sequence of consecutive operations
+        // containing `op` and without a determined position.
         let mut unnumbered = Vec::new();
+        // `p`: the position of the operation immediately before `x_1` (if any).
         let mut before = None;
         let mut cursor = op.deref(ctx).get_prev();
         while let Some(prev) = cursor {
@@ -143,6 +144,7 @@ impl OpOrderAnalysis {
         }
         unnumbered.reverse();
         unnumbered.push(op);
+        // `n`: the position of the operation immediately after `x_k` (if any).
         let mut after = None;
         let mut cursor = op.deref(ctx).get_next();
         while let Some(next) = cursor {
