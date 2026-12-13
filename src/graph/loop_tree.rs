@@ -555,7 +555,12 @@ impl Analysis for LoopInfo {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{boxed::Box, format, string::String, string::ToString, vec};
+    use alloc::{
+        boxed::Box,
+        format,
+        string::{String, ToString},
+        vec,
+    };
     use core::fmt::Write as _;
     use expect_test::expect;
 

@@ -10,6 +10,7 @@ use core::marker::PhantomData;
 use thiserror::Error;
 
 use crate::{
+    analyses::relative_order::OpOrderAnalysis,
     attribute::{AttributeDict, verify_attr},
     basic_block::{BasicBlock, BasicBlockVerifyErr},
     builtin::{given_names, op_interfaces::IsTerminatorInterface},
@@ -725,16 +726,25 @@ pub enum DefUseVerifyErr {
 
 /// Verify that every value in the IR dominates all of its uses.
 pub fn verify_value_dominance(ir: Ptr<Operation>, ctx: &Context) -> Result<()> {
-    let dom_info = &mut DomInfo::default();
+    /// State of the walk over the IR.
+    struct DomVerifyState {
+        dom_info: DomInfo,
+        op_order: OpOrderAnalysis,
+    }
+    let state = &mut DomVerifyState {
+        dom_info: DomInfo::default(),
+        op_order: OpOrderAnalysis::default(),
+    };
 
     fn check_value_use(
         ctx: &Context,
         dom_info: &mut DomInfo,
+        op_order: &mut OpOrderAnalysis,
         value: Value,
     ) -> WalkResult<pliron::result::Error> {
         for r#use in value.uses(ctx) {
             let user_op = r#use.user_op();
-            if !dom_info.value_strictly_dominates_op(ctx, value, user_op) {
+            if !dom_info.value_strictly_dominates_op(ctx, op_order, value, user_op) {
                 return walk_break(verify_error!(
                     user_op.deref(ctx).loc(),
                     DefUseVerifyErr::UseNotDominatedByDef(value.unique_name(ctx))
@@ -747,21 +757,21 @@ pub fn verify_value_dominance(ir: Ptr<Operation>, ctx: &Context) -> Result<()> {
     let walker = graph::walkers::interruptible::immutable::walk_op;
     fn walker_callback(
         ctx: &Context,
-        dom_info: &mut DomInfo,
+        state: &mut DomVerifyState,
         ir_node: IRNode,
     ) -> WalkResult<pliron::result::Error> {
         match ir_node {
             IRNode::Operation(opr) => {
                 let results: Vec<_> = opr.deref(ctx).results().collect();
                 for result in results {
-                    check_value_use(ctx, dom_info, result)?;
+                    check_value_use(ctx, &mut state.dom_info, &mut state.op_order, result)?;
                 }
                 walk_advance()
             }
             IRNode::BasicBlock(block) => {
                 let args: Vec<_> = block.deref(ctx).arguments().collect();
                 for arg in args {
-                    check_value_use(ctx, dom_info, arg)?;
+                    check_value_use(ctx, &mut state.dom_info, &mut state.op_order, arg)?;
                 }
                 walk_advance()
             }
@@ -770,7 +780,7 @@ pub fn verify_value_dominance(ir: Ptr<Operation>, ctx: &Context) -> Result<()> {
     }
     match walker(
         ctx,
-        dom_info,
+        state,
         &WALKCONFIG_PREORDER_FORWARD,
         ir,
         walker_callback,

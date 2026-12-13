@@ -11,6 +11,7 @@
 use alloc::{vec, vec::Vec};
 
 use crate::{
+    analyses::relative_order::OpOrderAnalysis,
     basic_block::BasicBlock,
     builtin::op_interfaces::RegionBranchOpInterface,
     context::{Context, Ptr},
@@ -555,13 +556,14 @@ impl<T: RegionLiveness> Liveness<T> {
         &mut self,
         ctx: &Context,
         dom_info: &mut DomInfo,
+        op_order: &mut OpOrderAnalysis,
         value: Value,
         point: OpInsertionPoint,
         op: Ptr<Operation>,
     ) -> Option<bool> {
         let op_dyn = Operation::get_op_dyn(op, ctx);
         let region_branch = op_cast::<dyn RegionBranchOpInterface>(op_dyn.as_ref())?;
-        if !dom_info.value_strictly_dominates_op(ctx, value, op) {
+        if !dom_info.value_strictly_dominates_op(ctx, op_order, value, op) {
             // If the value doesn't dominate the operation, it can't be live inside it.
             return Some(false);
         }
@@ -601,7 +603,13 @@ impl<T: RegionLiveness> Liveness<T> {
         }
 
         // Rule 3: Live after `op`.
-        Some(self.is_live_at_point(ctx, dom_info, value, OpInsertionPoint::AfterOperation(op)))
+        Some(self.is_live_at_point(
+            ctx,
+            dom_info,
+            op_order,
+            value,
+            OpInsertionPoint::AfterOperation(op),
+        ))
     }
 
     /// Is `value` live at a program point?
@@ -609,6 +617,7 @@ impl<T: RegionLiveness> Liveness<T> {
         &mut self,
         ctx: &Context,
         dom_info: &mut DomInfo,
+        op_order: &mut OpOrderAnalysis,
         value: Value,
         point: OpInsertionPoint,
     ) -> bool {
@@ -669,6 +678,7 @@ impl<T: RegionLiveness> Liveness<T> {
                 if let Some(live) = self.is_live_in_region_branch_op(
                     ctx,
                     dom_info,
+                    op_order,
                     value,
                     point,
                     query_op_in_def_region,
@@ -701,7 +711,7 @@ impl<T: RegionLiveness> Liveness<T> {
                 info.is_live_out_of_block(ctx, value, query_block)
             }
             OpInsertionPoint::BeforeOperation(op) => {
-                if !dom_info.value_strictly_dominates_op(ctx, value, op) {
+                if !dom_info.value_strictly_dominates_op(ctx, op_order, value, op) {
                     // If the value doesn't dominate the operation, it can't be live before it
                     return false;
                 }
@@ -723,7 +733,7 @@ impl<T: RegionLiveness> Liveness<T> {
                 // and we would end up incorrectly reporting that the value is not live after.
                 if let DefiningEntity::Op(value_def_op) = value.defining_entity()
                     && value_def_op != op
-                    && !dom_info.value_strictly_dominates_op(ctx, value, op)
+                    && !dom_info.value_strictly_dominates_op(ctx, op_order, value, op)
                 {
                     // If the value doesn't dominate the operation, it can't be live after it
                     return false;
@@ -746,7 +756,7 @@ impl<T: RegionLiveness> Liveness<T> {
 mod tests {
     use super::*;
     use crate::{
-        analyses::liveness::LivenessTq,
+        analyses::{liveness::LivenessTq, relative_order::OpOrderAnalysis},
         basic_block::BasicBlock,
         builtin::{
             op_interfaces::{
@@ -986,9 +996,10 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
         for (i, (value, point, expected)) in checks.iter().enumerate() {
             assert_eq!(
-                liveness.is_live_at_point(ctx, &mut dom_info, *value, *point),
+                liveness.is_live_at_point(ctx, &mut dom_info, &mut op_order, *value, *point),
                 *expected,
                 "check {i}"
             );
@@ -1168,22 +1179,26 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(header)
         ));
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(header)
         ));
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(exit)
         ));
@@ -1212,11 +1227,13 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         // Special-case in Algorithm 2: live-out at def block only if used outside def block.
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(entry)
         ));
@@ -1225,12 +1242,14 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::BeforeOperation(def_op),
         ));
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(def_op),
         ));
@@ -1239,6 +1258,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::BeforeOperation(use_op),
         ));
@@ -1280,17 +1300,20 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         // Dominated by entry and reaches use through irreducible SCC.
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(b)
         ));
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(b)
         ));
@@ -1299,6 +1322,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(exit)
         ));
@@ -1335,11 +1359,13 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         // val is defined in entry and used in header, so it is live-in at header.
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(header)
         ));
@@ -1347,6 +1373,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(exit)
         ));
@@ -1388,11 +1415,13 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         // query block is dominated by def block — exercises use_blocks.is_empty() path.
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(successor)
         ));
@@ -1400,6 +1429,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(entry)
         ));
@@ -1449,17 +1479,20 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         // `left` does not dominate `right` — early exit fires, must be false.
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(right)
         ));
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(right)
         ));
@@ -1467,6 +1500,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(entry)
         ));
@@ -1474,6 +1508,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(left)
         ));
@@ -1510,10 +1545,12 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(a)
         ));
@@ -1521,6 +1558,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(a)
         ));
@@ -1528,6 +1566,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(entry)
         ));
@@ -1568,10 +1607,12 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(header)
         ));
@@ -1579,6 +1620,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(body)
         ));
@@ -1586,6 +1628,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(header)
         ));
@@ -1593,6 +1636,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(exit)
         ));
@@ -1624,23 +1668,27 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         // Querying inside the nested region that contains a use should report live throughout.
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(inner_1)
         ));
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(inner_1)
         ));
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::BeforeOperation(inner_use)
         ));
@@ -1649,12 +1697,14 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(inner_2)
         ));
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(inner_2)
         ));
@@ -1690,11 +1740,13 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         // Before the holder: val is live because the nested use is in the suffix.
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::BeforeOperation(holder_op)
         ));
@@ -1702,6 +1754,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(def_op)
         ));
@@ -1709,6 +1762,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::BeforeOperation(def_op)
         ));
@@ -1716,6 +1770,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(holder_op)
         ));
@@ -1723,6 +1778,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(later_op)
         ));
@@ -1761,11 +1817,13 @@ mod tests {
         let mut dom_info = analysis_manager
             .try_get_analysis_mut::<DomInfo>(func.get_operation())
             .unwrap();
+        let mut op_order = OpOrderAnalysis::default();
 
         // Live at start of `a` (uses exist in `a`'s subtree).
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(a)
         ));
@@ -1773,6 +1831,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::BeforeOperation(holder_op)
         ));
@@ -1780,6 +1839,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(op_before_holder)
         ));
@@ -1788,6 +1848,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(holder_op)
         ));
@@ -1795,6 +1856,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(exit)
         ));
@@ -1815,11 +1877,13 @@ mod tests {
 
         let mut liveness = Liveness::<LivenessTq>::default();
         let mut dom_info = DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
         // After def_op: holder_op (with its nested use) is still ahead.
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(def_op)
         ));
@@ -1827,6 +1891,7 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::BeforeOperation(holder_op)
         ));
@@ -1834,6 +1899,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(holder_op)
         ));
@@ -1856,18 +1922,21 @@ mod tests {
 
         let mut liveness = Liveness::<LivenessTq>::default();
         let mut dom_info = DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
         // Query inside inner_1: val is live because holder_2's nested use comes after holder_1
         // in the orphan block, so `has_local_use_after_point(BeforeOperation(holder_1))` fires.
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(inner_1)
         ));
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(inner_1)
         ));
@@ -1876,12 +1945,14 @@ mod tests {
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockStart(inner_2)
         ));
         assert!(liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AtBlockEnd(inner_2)
         ));
@@ -1890,6 +1961,7 @@ mod tests {
         assert!(!liveness.is_live_at_point(
             ctx,
             &mut dom_info,
+            &mut op_order,
             val,
             OpInsertionPoint::AfterOperation(_holder_2)
         ));
