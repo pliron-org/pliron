@@ -4,3 +4,4 @@
 //! Various Analyses
 
 pub mod liveness;
+pub mod relative_order;

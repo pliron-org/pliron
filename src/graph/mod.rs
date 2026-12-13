@@ -24,7 +24,7 @@ use crate::{
     basic_block::BasicBlock,
     common_traits::Named,
     context::{Context, Ptr},
-    linked_list::ContainsLinkedList,
+    linked_list::{ContainsLinkedList, LinkedList},
     op::{Op, OpInterfaceMarker, op_cast},
     operation::Operation,
     printable::{Printable, State, indented_nl},
@@ -170,16 +170,20 @@ where
 }
 
 /// Does operation `a` strictly precede operation `b` in `a`'s block?
-///
-/// Amortized constant time: each operation caches its position in its block.
 pub fn strictly_precedes_in_block(ctx: &Context, a: Ptr<Operation>, b: Ptr<Operation>) -> bool {
-    let block = a.deref(ctx).get_parent_block();
-    // Quick exit if `a` is in no block, `a` and `b` are not in the same block,
-    // or they are the same operation.
-    if block.is_none() || block != b.deref(ctx).get_parent_block() || a == b {
+    // Quick exit if `a` and `b` are not in the same block, or if they are the same operation.
+    if a.deref(ctx).get_parent_block() != b.deref(ctx).get_parent_block() || a == b {
         return false;
     }
-    Operation::is_before_in_block(a, b, ctx)
+
+    let mut cursor = a.deref(ctx).get_next();
+    while let Some(op) = cursor {
+        if op == b {
+            return true;
+        }
+        cursor = op.deref(ctx).get_next();
+    }
+    false
 }
 
 /// Returns the ancestor operation of `op` contained in `target_region`, or returns `None`

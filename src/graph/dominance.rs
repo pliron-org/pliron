@@ -4,13 +4,14 @@
 use alloc::{vec, vec::Vec};
 
 use crate::{
+    analyses::relative_order::OpOrderAnalysis,
     basic_block::BasicBlock,
     context::{Context, Ptr},
     graph::{
         ControlFlowGraph, HasLabel, find_ancestor_block_of_block_in_region,
         find_ancestor_op_of_op_in_region,
         reverse::{ReverseGraph, ReverseNode},
-        strictly_precedes_in_block, traversals,
+        traversals,
         visualize::DotLabel,
         walkers::{
             Direction,
@@ -760,6 +761,7 @@ impl DomInfo {
     pub fn op_strictly_dominates_op(
         &mut self,
         ctx: &Context,
+        op_order: &mut OpOrderAnalysis,
         a: Ptr<Operation>,
         b: Ptr<Operation>,
     ) -> bool {
@@ -781,7 +783,7 @@ impl DomInfo {
             .expect("B block must be in a region");
 
         if block_a == block_b {
-            return !region_a_ssa || strictly_precedes_in_block(ctx, a, b);
+            return !region_a_ssa || op_order.strictly_precedes_in_block(ctx, a, b);
         }
 
         let dom_tree = self.get_dom_tree(ctx, region_a);
@@ -792,18 +794,19 @@ impl DomInfo {
     ///
     /// Caches region dominator trees as a side effect.
     ///
-    /// See `op_strictly_dominates_op` for the definition of "strictly dominate"
+    /// See [Self::op_strictly_dominates_op] for the definition of "strictly dominate"
     /// in the context of nested regions. Block arguments are considered to be defined
     /// at the start of their block, so they dominate all operations in their block and
     /// blocks dominated by their block.
     pub fn value_strictly_dominates_op(
         &mut self,
         ctx: &Context,
+        op_order: &mut OpOrderAnalysis,
         a: Value,
         b: Ptr<Operation>,
     ) -> bool {
         match a.defining_entity() {
-            DefiningEntity::Op(op) => self.op_strictly_dominates_op(ctx, op, b),
+            DefiningEntity::Op(op) => self.op_strictly_dominates_op(ctx, op_order, op, b),
             DefiningEntity::Block(a_block) => {
                 let parent_block = b.deref(ctx).get_parent_block();
                 if let Some(b_parent_block) = parent_block {
@@ -1653,6 +1656,10 @@ mod tests {
     )]
     struct BranchOp;
 
+    /// An op for convenient testing.
+    #[pliron_op(name = "test.nop", format, verifier = "succ")]
+    struct NopOp;
+
     /// A test-only operation with one region that is NOT IsolatedFromAbove.
     /// Represents something like a loop or scope construct.
     #[pliron_op(
@@ -1691,7 +1698,7 @@ mod tests {
 
         let op_a = Operation::new(
             ctx,
-            FuncOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1701,7 +1708,7 @@ mod tests {
 
         let op_b = Operation::new(
             ctx,
-            FuncOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1710,52 +1717,11 @@ mod tests {
         op_b.insert_at_back(bb, ctx);
 
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
-        assert!(dom_info.op_strictly_dominates_op(ctx, op_a, op_b));
-        assert!(!dom_info.op_strictly_dominates_op(ctx, op_b, op_a));
-        assert!(!dom_info.op_strictly_dominates_op(ctx, op_a, op_a));
-
-        // Order stays right as operations are inserted at the front, in the
-        // middle (more than fit between two cached positions), at the back,
-        // and moved within the block.
-        let new_op = |ctx: &mut Context| {
-            Operation::new(
-                ctx,
-                FuncOp::get_concrete_op_info(),
-                vec![],
-                vec![],
-                vec![],
-                0,
-            )
-        };
-        let assert_order = |ctx: &Context, dom_info: &mut super::DomInfo| {
-            let ops: Vec<_> = bb.deref(ctx).iter(ctx).collect();
-            for (i, &x) in ops.iter().enumerate() {
-                for (j, &y) in ops.iter().enumerate() {
-                    assert_eq!(dom_info.op_strictly_dominates_op(ctx, x, y), i < j);
-                }
-            }
-        };
-        let op_front = new_op(ctx);
-        op_front.insert_at_front(bb, ctx);
-        assert_order(ctx, &mut dom_info);
-        for _ in 0..8 {
-            let op_mid = new_op(ctx);
-            op_mid.insert_after(ctx, op_a);
-            assert!(dom_info.op_strictly_dominates_op(ctx, op_a, op_mid));
-            assert!(dom_info.op_strictly_dominates_op(ctx, op_mid, op_b));
-        }
-        assert_order(ctx, &mut dom_info);
-        let op_back = new_op(ctx);
-        op_back.insert_at_back(bb, ctx);
-        assert_order(ctx, &mut dom_info);
-        op_a.unlink(ctx);
-        op_a.insert_at_back(bb, ctx);
-        assert!(dom_info.op_strictly_dominates_op(ctx, op_back, op_a));
-        assert_order(ctx, &mut dom_info);
-        op_back.unlink(ctx);
-        op_back.insert_before(ctx, op_front);
-        assert_order(ctx, &mut dom_info);
+        assert!(dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_a, op_b));
+        assert!(!dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_b, op_a));
+        assert!(!dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_a, op_a));
     }
 
     #[test]
@@ -1771,12 +1737,13 @@ mod tests {
         module.append_operation(ctx, func_b.get_operation(), 0);
 
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
         let op_a = func_a.get_operation();
         let op_b = func_b.get_operation();
 
-        assert!(dom_info.op_strictly_dominates_op(ctx, op_a, op_b));
-        assert!(dom_info.op_strictly_dominates_op(ctx, op_b, op_a));
+        assert!(dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_a, op_b));
+        assert!(dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_b, op_a));
     }
 
     #[test]
@@ -1795,7 +1762,7 @@ mod tests {
 
         let inner_op = Operation::new(
             ctx,
-            FuncOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1804,8 +1771,14 @@ mod tests {
         inner_op.insert_at_back(func.get_entry_block(ctx), ctx);
 
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
-        assert!(!dom_info.op_strictly_dominates_op(ctx, func.get_operation(), inner_op));
+        assert!(!dom_info.op_strictly_dominates_op(
+            ctx,
+            &mut op_order,
+            func.get_operation(),
+            inner_op
+        ));
     }
 
     #[test]
@@ -1820,7 +1793,7 @@ mod tests {
 
         let inner_op = Operation::new(
             ctx,
-            FuncOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1829,8 +1802,14 @@ mod tests {
         inner_op.insert_at_back(func.get_entry_block(ctx), ctx);
 
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
-        assert!(dom_info.op_strictly_dominates_op(ctx, func.get_operation(), inner_op));
+        assert!(dom_info.op_strictly_dominates_op(
+            ctx,
+            &mut op_order,
+            func.get_operation(),
+            inner_op
+        ));
     }
 
     #[test]
@@ -1844,8 +1823,14 @@ mod tests {
         module.append_operation(ctx, func.get_operation(), 0);
 
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
-        assert!(dom_info.op_strictly_dominates_op(ctx, func.get_operation(), func.get_operation()));
+        assert!(dom_info.op_strictly_dominates_op(
+            ctx,
+            &mut op_order,
+            func.get_operation(),
+            func.get_operation()
+        ));
     }
 
     #[test]
@@ -1888,7 +1873,7 @@ mod tests {
 
         let op_a = Operation::new(
             ctx,
-            FuncOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1901,7 +1886,7 @@ mod tests {
 
         let op_b = Operation::new(
             ctx,
-            FuncOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1910,9 +1895,10 @@ mod tests {
         op_b.insert_at_back(scope.get_entry_block(ctx), ctx);
 
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
-        assert!(dom_info.op_strictly_dominates_op(ctx, op_a, scope.get_operation()));
-        assert!(dom_info.op_strictly_dominates_op(ctx, op_a, op_b));
+        assert!(dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_a, scope.get_operation()));
+        assert!(dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_a, op_b));
     }
 
     #[test]
@@ -1940,7 +1926,7 @@ mod tests {
 
         let op_a = Operation::new(
             ctx,
-            ScopeOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1959,7 +1945,7 @@ mod tests {
 
         let op_b = Operation::new(
             ctx,
-            ScopeOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1969,7 +1955,7 @@ mod tests {
 
         let op_c = Operation::new(
             ctx,
-            ScopeOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -1978,10 +1964,11 @@ mod tests {
         op_c.insert_at_back(b2, ctx);
 
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
-        assert!(dom_info.op_strictly_dominates_op(ctx, op_a, op_b));
-        assert!(dom_info.op_strictly_dominates_op(ctx, op_a, op_c));
-        assert!(!dom_info.op_strictly_dominates_op(ctx, op_b, op_c));
+        assert!(dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_a, op_b));
+        assert!(dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_a, op_c));
+        assert!(!dom_info.op_strictly_dominates_op(ctx, &mut op_order, op_b, op_c));
 
         assert!(dom_info.block_strictly_dominates_block(ctx, entry, b1));
         assert!(dom_info.block_strictly_dominates_block(ctx, entry, b2));
@@ -2008,7 +1995,7 @@ mod tests {
 
         let def_op = Operation::new(
             ctx,
-            ScopeOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![i64_ty.into()],
             vec![],
             vec![],
@@ -2018,7 +2005,7 @@ mod tests {
 
         let use_op = Operation::new(
             ctx,
-            ScopeOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -2028,9 +2015,10 @@ mod tests {
 
         let val = def_op.deref(ctx).get_result(0);
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
-        assert!(dom_info.value_strictly_dominates_op(ctx, val, use_op));
-        assert!(!dom_info.value_strictly_dominates_op(ctx, val, def_op));
+        assert!(dom_info.value_strictly_dominates_op(ctx, &mut op_order, val, use_op));
+        assert!(!dom_info.value_strictly_dominates_op(ctx, &mut op_order, val, def_op));
     }
 
     #[test]
@@ -2060,7 +2048,7 @@ mod tests {
 
         let op_in_arg_block = Operation::new(
             ctx,
-            ScopeOp::get_concrete_op_info(),
+            NopOp::get_concrete_op_info(),
             vec![],
             vec![],
             vec![],
@@ -2070,9 +2058,10 @@ mod tests {
 
         let val = arg_block.deref(ctx).get_argument(0);
         let mut dom_info = super::DomInfo::default();
+        let mut op_order = OpOrderAnalysis::default();
 
-        assert!(dom_info.value_strictly_dominates_op(ctx, val, op_in_arg_block));
-        assert!(!dom_info.value_strictly_dominates_op(ctx, val, branch));
+        assert!(dom_info.value_strictly_dominates_op(ctx, &mut op_order, val, op_in_arg_block));
+        assert!(!dom_info.value_strictly_dominates_op(ctx, &mut op_order, val, branch));
     }
 
     #[test]

@@ -353,7 +353,11 @@ impl Analysis for ControlDependenceInfo {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{boxed::Box, string::String, string::ToString, vec};
+    use alloc::{
+        boxed::Box,
+        string::{String, ToString},
+        vec,
+    };
     use core::fmt::Write as _;
     use expect_test::expect;
 
