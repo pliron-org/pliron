@@ -5,10 +5,12 @@
 //! - operations in their blocks
 //! - (todo) blocks in their regions
 
+use alloc::vec::Vec;
+
 use crate::{
     basic_block::BasicBlock,
     context::{Context, Ptr},
-    linked_list::ContainsLinkedList,
+    linked_list::{ContainsLinkedList, LinkedList},
     operation::Operation,
     pass::{Analysis, AnalysisManager},
     result::Result,
@@ -25,16 +27,23 @@ use crate::{
 /// - [Self::strictly_precedes_in_block]:
 ///   - Cache hit: queries operation positions in a block.
 ///   - Cache miss: computes and updates the operation positions in a block.
+/// - [Self::invalidate_op]: invalidates an operation's cached position.
 /// - [Self::invalidate_block]: invalidates a specific block's cached information.
 ///
 /// Transformations that [preserve](pliron::pass::PassResult::set_preserved) the
-/// analysis must call [Self::invalidate_block] on every insertion into a block,
+/// analysis must call [Self::invalidate_op] on every insertion into a block,
 /// including [moves](pliron::irbuild::rewriter::Rewriter::move_operation).
 #[derive(Default)]
 pub struct OpOrderAnalysis {
     /// Position of each numbered operation, per block.
-    blocks: HMap<Ptr<BasicBlock>, HMap<Ptr<Operation>, usize>>,
+    blocks: HMap<Ptr<BasicBlock>, HMap<Ptr<Operation>, u64>>,
 }
+
+/// Initial gap between consecutive positions in a linked list.
+const STRIDE: u64 = 1 << 16;
+
+/// Initial position of the first item of a linked list.
+const FIRST_POSITION: u64 = u64::MAX / 2;
 
 impl OpOrderAnalysis {
     /// Does operation `a` strictly precede operation `b` in `a`'s block?
@@ -51,16 +60,21 @@ impl OpOrderAnalysis {
             return false;
         }
 
-        let positions = self
-            .blocks
-            .entry(block)
-            .or_insert_with(|| Self::number_block(ctx, block));
-        if let (Some(pos_a), Some(pos_b)) = (positions.get(&a), positions.get(&b)) {
-            return pos_a < pos_b;
-        }
-        // `a` or `b` was inserted after the block was numbered.
-        *positions = Self::number_block(ctx, block);
+        // Compute a position for `a`.
+        self.ensure_position(ctx, block, a);
+        // Compute a position for `b`. This may in turn renumber `a`.
+        let positions = self.ensure_position(ctx, block, b);
+        // We read both positions now, after both `a` and `b` are numbered.
         positions[&a] < positions[&b]
+    }
+
+    /// Forget `op`'s cached position in its block.
+    pub fn invalidate_op(&mut self, ctx: &Context, op: Ptr<Operation>) {
+        if let Some(block) = op.deref(ctx).get_parent_block()
+            && let Some(positions) = self.blocks.get_mut(&block)
+        {
+            positions.remove(&op);
+        }
     }
 
     /// Forget `block`'s cached information.
@@ -68,14 +82,112 @@ impl OpOrderAnalysis {
         self.blocks.remove(&block);
     }
 
-    /// Compute positions of operations in `block`.
-    fn number_block(ctx: &Context, block: Ptr<BasicBlock>) -> HMap<Ptr<Operation>, usize> {
-        block
-            .deref(ctx)
-            .iter(ctx)
-            .enumerate()
-            .map(|(pos, op)| (op, pos))
-            .collect()
+    /// Ensure that `op`'s position in `block` is determined,
+    /// and return `block`'s cached positions.
+    ///
+    /// To avoid renumbering `block` whenever an operation is inserted or moved,
+    /// numbering leaves gaps of `STRIDE` between the positions of consecutive operations.
+    /// A new operation is assigned a position between those of its neighbours,
+    /// narrowing the gap there. When that gap runs out, the whole block is renumbered.
+    ///
+    /// Precisely:
+    ///
+    /// Let `unnumbered = x_1, ..., x_k` be the longest sequence of operations such that
+    /// 1. `op` is one of `x_1, ..., x_k`,
+    /// 2. for each `i` in `[1, k]`, `x_i` does not have a position determined, and
+    /// 3. for each `i` in `[1, k)`, `x_{i+1}` is the operation immediately after `x_i`.
+    ///
+    /// Let `p` and `n` be the positions of the operations
+    /// - immediately before `x_1` (if any)
+    /// - immediately after `x_k` (if any)
+    ///
+    /// Then `x_i` is assigned the position `p + i * step`, where `step = (n - p) / (k + 1)`.
+    ///
+    /// If `x_1` is `block`'s head or `x_k` is `block`'s tail, `p` and `n` are determined
+    /// as follows:
+    /// ```text
+    /// if x_1 is block's head {
+    ///     p = n - (k + 1) * STRIDE
+    /// }
+    /// if x_k is block's tail {
+    ///     n = p + (k + 1) * STRIDE
+    /// }
+    /// ```
+    ///
+    /// If `x_1` is `block`'s head and `x_k` is `block`'s tail, or if `step` is 0,
+    /// the whole block is renumbered: the `j`-th operation (counting from 0)
+    /// is assigned the position `FIRST_POSITION + j * STRIDE`.
+    fn ensure_position(
+        &mut self,
+        ctx: &Context,
+        block: Ptr<BasicBlock>,
+        op: Ptr<Operation>,
+    ) -> &HMap<Ptr<Operation>, u64> {
+        let positions = self.blocks.entry(block).or_default();
+        if positions.contains_key(&op) {
+            return positions;
+        }
+
+        // Operations without a position around `op`, in block order,
+        // and the positions of the nearest numbered operations around them.
+        let mut unnumbered = Vec::new();
+        let mut before = None;
+        let mut cursor = op.deref(ctx).get_prev();
+        while let Some(prev) = cursor {
+            if let Some(&pos) = positions.get(&prev) {
+                before = Some(pos);
+                break;
+            }
+            unnumbered.push(prev);
+            cursor = prev.deref(ctx).get_prev();
+        }
+        unnumbered.reverse();
+        unnumbered.push(op);
+        let mut after = None;
+        let mut cursor = op.deref(ctx).get_next();
+        while let Some(next) = cursor {
+            if let Some(&pos) = positions.get(&next) {
+                after = Some(pos);
+                break;
+            }
+            unnumbered.push(next);
+            cursor = next.deref(ctx).get_next();
+        }
+
+        let k = unnumbered.len() as u64;
+        let room = (k + 1).saturating_mul(STRIDE);
+        let bounds = match (before, after) {
+            (Some(p), Some(n)) => Some((p, n)),
+            (Some(p), None) => Some((p, p.saturating_add(room))),
+            (None, Some(n)) => Some((n.saturating_sub(room), n)),
+            // `unnumbered` is the whole block.
+            (None, None) => None,
+        };
+        let spread = bounds
+            .map(|(p, n)| (p, (n - p) / (k + 1)))
+            .filter(|&(_, step)| step > 0);
+        match spread {
+            Some((p, step)) => {
+                for (i, x) in (1..).zip(unnumbered) {
+                    positions.insert(x, p + i * step);
+                }
+            }
+            None => {
+                *positions = block
+                    .deref(ctx)
+                    .iter(ctx)
+                    .zip(0u64..)
+                    .map(|(x, j)| {
+                        let pos = j
+                            .checked_mul(STRIDE)
+                            .and_then(|offset| FIRST_POSITION.checked_add(offset))
+                            .expect("too many operations in a block to number");
+                        (x, pos)
+                    })
+                    .collect();
+            }
+        }
+        positions
     }
 }
 
@@ -96,7 +208,7 @@ impl Analysis for OpOrderAnalysis {
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use super::OpOrderAnalysis;
+    use super::{OpOrderAnalysis, STRIDE};
     use crate::{
         basic_block::BasicBlock,
         context::{Context, Ptr},
@@ -111,7 +223,14 @@ mod tests {
     struct NopOp;
 
     fn new_op(ctx: &mut Context) -> Ptr<Operation> {
-        Operation::new_op::<NopOp>(ctx, vec![], vec![], vec![], 0).get_operation()
+        Operation::new(
+            ctx,
+            NopOp::get_concrete_op_info(),
+            vec![],
+            vec![],
+            vec![],
+            0,
+        )
     }
 
     /// Validate `op_order` for every pair of operations in `block`.
@@ -140,7 +259,7 @@ mod tests {
         assert_order(ctx, op_order, block);
 
         // Queries must give correct results after inserting new operations or
-        // erasing operations, even when `invalidate_block` isn't called.
+        // erasing operations, even when not explicitly invalidated.
         let op_front = new_op(ctx);
         op_front.insert_at_front(block, ctx);
         assert_order(ctx, op_order, block);
@@ -152,9 +271,23 @@ mod tests {
         assert_order(ctx, op_order, block);
         Operation::erase(op_mid, ctx);
         assert_order(ctx, op_order, block);
+        for _ in 0..2 {
+            new_op(ctx).insert_at_back(block, ctx);
+        }
+        assert_order(ctx, op_order, block);
+        // More insertions than the room available between `op_a` and its successor.
+        let mut op_after_a = op_b;
+        for _ in 0..2 * (STRIDE.ilog2() + 1) {
+            let op_new = new_op(ctx);
+            op_new.insert_after(ctx, op_a);
+            assert!(op_order.strictly_precedes_in_block(ctx, op_a, op_new));
+            assert!(op_order.strictly_precedes_in_block(ctx, op_new, op_after_a));
+            op_after_a = op_new;
+        }
+        assert_order(ctx, op_order, block);
 
-        // Queries must give correct results after operations are moved within the block
-        // and `invalidate_block` is called.
+        // When operations are moved within the block,
+        // `invalidate_block` must ensure correct query results.
         op_a.unlink(ctx);
         op_a.insert_at_back(block, ctx);
         op_order.invalidate_block(block);
@@ -164,8 +297,23 @@ mod tests {
         op_order.invalidate_block(block);
         assert_order(ctx, op_order, block);
 
-        // Operations in different blocks must not precede each other.
+        // When operations are moved within the block, or to another block and back,
+        // `invalidate_op` must ensure correct query results.
+        op_front.unlink(ctx);
+        op_front.insert_at_back(block, ctx);
+        op_order.invalidate_op(ctx, op_front);
+        assert_order(ctx, op_order, block);
         let other_block = BasicBlock::new(ctx, None, vec![]);
+        op_b.unlink(ctx);
+        op_b.insert_at_back(other_block, ctx);
+        op_order.invalidate_op(ctx, op_b);
+        assert_order(ctx, op_order, block);
+        op_b.unlink(ctx);
+        op_b.insert_at_front(block, ctx);
+        op_order.invalidate_op(ctx, op_b);
+        assert_order(ctx, op_order, block);
+
+        // Operations in different blocks must not precede each other.
         let op_other = new_op(ctx);
         op_other.insert_at_back(other_block, ctx);
         assert!(!op_order.strictly_precedes_in_block(ctx, op_a, op_other));
