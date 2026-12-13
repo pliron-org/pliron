@@ -3,7 +3,7 @@
 
 //! Relative order of
 //! - operations in their blocks
-//! - (todo) blocks in their regions
+//! - blocks in their regions
 
 use alloc::vec::Vec;
 
@@ -13,6 +13,7 @@ use crate::{
     linked_list::{ContainsLinkedList, LinkedList},
     operation::Operation,
     pass::{Analysis, AnalysisManager},
+    region::Region,
     result::Result,
     utils::table::HMap,
 };
@@ -34,16 +35,7 @@ use crate::{
 /// analysis must call [Self::invalidate_op] on every insertion into a block,
 /// including [moves](pliron::irbuild::rewriter::Rewriter::move_operation).
 #[derive(Default)]
-pub struct OpOrderAnalysis {
-    /// Position of each numbered operation, per block.
-    blocks: HMap<Ptr<BasicBlock>, HMap<Ptr<Operation>, u64>>,
-}
-
-/// Initial gap between consecutive positions in a linked list.
-const STRIDE: u64 = 1 << 16;
-
-/// Initial position of the first item of a linked list.
-const FIRST_POSITION: u64 = u64::MAX / 2;
+pub struct OpOrderAnalysis(ListOrder<Operation>);
 
 impl OpOrderAnalysis {
     /// Does operation `a` strictly precede operation `b` in `a`'s block?
@@ -53,143 +45,19 @@ impl OpOrderAnalysis {
         a: Ptr<Operation>,
         b: Ptr<Operation>,
     ) -> bool {
-        let Some(block) = a.deref(ctx).get_parent_block() else {
-            return false;
-        };
-        if a == b || b.deref(ctx).get_parent_block() != Some(block) {
-            return false;
-        }
-
-        // Compute a position for `a`.
-        self.ensure_position(ctx, block, a);
-        // Compute a position for `b`. This may in turn renumber `a`.
-        let positions = self.ensure_position(ctx, block, b);
-        // We read both positions now, after both `a` and `b` are numbered.
-        positions[&a] < positions[&b]
+        self.0.strictly_precedes(ctx, a, b)
     }
 
     /// Forget `op`'s cached position in its block.
+    ///
+    /// This must be invoked after `op` is inserted into a block.
     pub fn invalidate_op(&mut self, ctx: &Context, op: Ptr<Operation>) {
-        if let Some(block) = op.deref(ctx).get_parent_block()
-            && let Some(positions) = self.blocks.get_mut(&block)
-        {
-            positions.remove(&op);
-        }
+        self.0.invalidate_item(ctx, op);
     }
 
     /// Forget `block`'s cached information.
     pub fn invalidate_block(&mut self, block: Ptr<BasicBlock>) {
-        self.blocks.remove(&block);
-    }
-
-    /// Ensure that `op`'s position in `block` is determined,
-    /// and return `block`'s cached positions.
-    ///
-    /// To avoid renumbering `block` whenever an operation is inserted or moved,
-    /// numbering leaves gaps of `STRIDE` between the positions of consecutive operations.
-    /// A new operation is assigned a position between those of its neighbours,
-    /// narrowing the gap there. When that gap runs out, the whole block is renumbered.
-    ///
-    /// Precisely:
-    ///
-    /// Let `unnumbered = x_1, ..., x_k` be the longest sequence of operations such that
-    /// 1. `op` is one of `x_1, ..., x_k`,
-    /// 2. for each `i` in `[1, k]`, `x_i` does not have a position determined, and
-    /// 3. for each `i` in `[1, k)`, `x_{i+1}` is the operation immediately after `x_i`.
-    ///
-    /// Let `p` and `n` be the positions of the operations
-    /// - immediately before `x_1` (if any)
-    /// - immediately after `x_k` (if any)
-    ///
-    /// Then `x_i` is assigned the position `p + i * step`, where `step = (n - p) / (k + 1)`.
-    ///
-    /// If `x_1` is `block`'s head or `x_k` is `block`'s tail, `p` and `n` are determined
-    /// as follows:
-    /// ```text
-    /// if x_1 is block's head {
-    ///     p = n - (k + 1) * STRIDE
-    /// }
-    /// if x_k is block's tail {
-    ///     n = p + (k + 1) * STRIDE
-    /// }
-    /// ```
-    ///
-    /// If `x_1` is `block`'s head and `x_k` is `block`'s tail, or if `step` is 0,
-    /// the whole block is renumbered: the `j`-th operation (counting from 0)
-    /// is assigned the position `FIRST_POSITION + j * STRIDE`.
-    fn ensure_position(
-        &mut self,
-        ctx: &Context,
-        block: Ptr<BasicBlock>,
-        op: Ptr<Operation>,
-    ) -> &HMap<Ptr<Operation>, u64> {
-        let positions = self.blocks.entry(block).or_default();
-        if positions.contains_key(&op) {
-            return positions;
-        }
-
-        // `unnumbered = x_1, ..., x_k`: the longest sequence of consecutive operations
-        // containing `op` and without a determined position.
-        let mut unnumbered = Vec::new();
-        // `p`: the position of the operation immediately before `x_1` (if any).
-        let mut before = None;
-        let mut cursor = op.deref(ctx).get_prev();
-        while let Some(prev) = cursor {
-            if let Some(&pos) = positions.get(&prev) {
-                before = Some(pos);
-                break;
-            }
-            unnumbered.push(prev);
-            cursor = prev.deref(ctx).get_prev();
-        }
-        unnumbered.reverse();
-        unnumbered.push(op);
-        // `n`: the position of the operation immediately after `x_k` (if any).
-        let mut after = None;
-        let mut cursor = op.deref(ctx).get_next();
-        while let Some(next) = cursor {
-            if let Some(&pos) = positions.get(&next) {
-                after = Some(pos);
-                break;
-            }
-            unnumbered.push(next);
-            cursor = next.deref(ctx).get_next();
-        }
-
-        let k = unnumbered.len() as u64;
-        let room = (k + 1).saturating_mul(STRIDE);
-        let bounds = match (before, after) {
-            (Some(p), Some(n)) => Some((p, n)),
-            (Some(p), None) => Some((p, p.saturating_add(room))),
-            (None, Some(n)) => Some((n.saturating_sub(room), n)),
-            // `unnumbered` is the whole block.
-            (None, None) => None,
-        };
-        let spread = bounds
-            .map(|(p, n)| (p, (n - p) / (k + 1)))
-            .filter(|&(_, step)| step > 0);
-        match spread {
-            Some((p, step)) => {
-                for (i, x) in (1..).zip(unnumbered) {
-                    positions.insert(x, p + i * step);
-                }
-            }
-            None => {
-                *positions = block
-                    .deref(ctx)
-                    .iter(ctx)
-                    .zip(0u64..)
-                    .map(|(x, j)| {
-                        let pos = j
-                            .checked_mul(STRIDE)
-                            .and_then(|offset| FIRST_POSITION.checked_add(offset))
-                            .expect("too many operations in a block to number");
-                        (x, pos)
-                    })
-                    .collect();
-            }
-        }
-        positions
+        self.0.invalidate_list(block);
     }
 }
 
@@ -206,11 +74,233 @@ impl Analysis for OpOrderAnalysis {
     }
 }
 
+/// Relative positions of blocks in their regions.
+///
+/// ## Cache management
+///
+/// The analysis holds a per-region cache of block positions.
+/// Its methods manage the cache as follows:
+///
+/// - [Self::strictly_precedes_in_region]:
+///   - Cache hit: queries block positions in a region.
+///   - Cache miss: computes and updates the block positions in a region.
+/// - [Self::invalidate_block]: invalidates a block's cached position.
+/// - [Self::invalidate_region]: invalidates a specific region's cached information.
+///
+/// Transformations that [preserve](pliron::pass::PassResult::set_preserved) the
+/// analysis must call [Self::invalidate_block] on every insertion into a region,
+/// including [moves](pliron::irbuild::rewriter::Rewriter::move_block).
+#[derive(Default)]
+pub struct BlockOrderAnalysis(ListOrder<BasicBlock>);
+
+impl BlockOrderAnalysis {
+    /// Does block `a` strictly precede block `b` in `a`'s region?
+    pub fn strictly_precedes_in_region(
+        &mut self,
+        ctx: &Context,
+        a: Ptr<BasicBlock>,
+        b: Ptr<BasicBlock>,
+    ) -> bool {
+        self.0.strictly_precedes(ctx, a, b)
+    }
+
+    /// Forget `block`'s cached position in its region.
+    ///
+    /// This must be invoked after `block` is inserted into a region.
+    pub fn invalidate_block(&mut self, ctx: &Context, block: Ptr<BasicBlock>) {
+        self.0.invalidate_item(ctx, block);
+    }
+
+    /// Forget `region`'s cached information.
+    pub fn invalidate_region(&mut self, region: Ptr<Region>) {
+        self.0.invalidate_list(region);
+    }
+}
+
+impl Analysis for BlockOrderAnalysis {
+    fn name(&self) -> &str {
+        "block_order"
+    }
+
+    fn compute(_op: Ptr<Operation>, _ctx: &Context, _analyses: &mut AnalysisManager) -> Result<Self>
+    where
+        Self: Sized,
+    {
+        Ok(Self::default())
+    }
+}
+
+/// Initial gap between consecutive positions in a linked list.
+const STRIDE: u64 = 1 << 16;
+
+/// Initial position of the first item of a linked list.
+const FIRST_POSITION: u64 = u64::MAX / 2;
+
+/// Relative positions of items in their linked lists.
+struct ListOrder<T: LinkedList> {
+    /// Position of each numbered item, per list.
+    lists: HMap<Ptr<T::ContainerType>, HMap<Ptr<T>, u64>>,
+}
+
+impl<T: LinkedList> Default for ListOrder<T> {
+    fn default() -> Self {
+        Self {
+            lists: HMap::default(),
+        }
+    }
+}
+
+impl<T: LinkedList + 'static> ListOrder<T>
+where
+    T::ContainerType: 'static,
+{
+    /// Does item `a` strictly precede item `b` in `a`'s list?
+    fn strictly_precedes(&mut self, ctx: &Context, a: Ptr<T>, b: Ptr<T>) -> bool {
+        let Some(list) = a.deref(ctx).get_container() else {
+            return false;
+        };
+        if a == b || b.deref(ctx).get_container() != Some(list) {
+            return false;
+        }
+
+        // Compute a position for `a`.
+        self.ensure_position(ctx, list, a);
+        // Compute a position for `b`. This may in turn renumber `a`.
+        let positions = self.ensure_position(ctx, list, b);
+        // We read both positions now, after both `a` and `b` are numbered.
+        positions[&a] < positions[&b]
+    }
+
+    /// Forget `item`'s cached position in its list.
+    fn invalidate_item(&mut self, ctx: &Context, item: Ptr<T>) {
+        if let Some(list) = item.deref(ctx).get_container()
+            && let Some(positions) = self.lists.get_mut(&list)
+        {
+            positions.remove(&item);
+        }
+    }
+
+    /// Forget `list`'s cached information.
+    fn invalidate_list(&mut self, list: Ptr<T::ContainerType>) {
+        self.lists.remove(&list);
+    }
+
+    /// Ensure that `item`'s position in `list` is determined,
+    /// and return `list`'s cached positions.
+    ///
+    /// To avoid renumbering `list` whenever an item is inserted or moved,
+    /// numbering leaves gaps of `STRIDE` between the positions of consecutive items.
+    /// A new item is assigned a position between those of its neighbours,
+    /// narrowing the gap there. When that gap runs out, the whole list is renumbered.
+    ///
+    /// Precisely:
+    ///
+    /// Let `unnumbered = x_1, ..., x_k` be the longest sequence of items such that
+    /// 1. `item` is one of `x_1, ..., x_k`,
+    /// 2. for each `i` in `[1, k]`, `x_i` does not have a position determined, and
+    /// 3. for each `i` in `[1, k)`, `x_{i+1}` is the item immediately after `x_i`.
+    ///
+    /// Let `p` and `n` be the positions of the items
+    /// - immediately before `x_1` (if any)
+    /// - immediately after `x_k` (if any)
+    ///
+    /// Then `x_i` is assigned the position `p + i * step`, where `step = (n - p) / (k + 1)`.
+    ///
+    /// If `x_1` is `list`'s head or `x_k` is `list`'s tail, `p` and `n` are determined
+    /// as follows:
+    /// ```text
+    /// if x_1 is list's head {
+    ///     p = n - (k + 1) * STRIDE
+    /// }
+    /// if x_k is list's tail {
+    ///     n = p + (k + 1) * STRIDE
+    /// }
+    /// ```
+    ///
+    /// If `x_1` is `list`'s head and `x_k` is `list`'s tail, or if `step` is 0,
+    /// the whole list is renumbered: the `j`-th item (counting from 0)
+    /// is assigned the position `FIRST_POSITION + j * STRIDE`.
+    fn ensure_position(
+        &mut self,
+        ctx: &Context,
+        list: Ptr<T::ContainerType>,
+        item: Ptr<T>,
+    ) -> &HMap<Ptr<T>, u64> {
+        let positions = self.lists.entry(list).or_default();
+        if positions.contains_key(&item) {
+            return positions;
+        }
+
+        // `unnumbered = x_1, ..., x_k`: the longest sequence of consecutive items
+        // containing `item` and without a determined position.
+        let mut unnumbered = Vec::new();
+        // `p`: the position of the item immediately before `x_1` (if any).
+        let mut before = None;
+        let mut cursor = item.deref(ctx).get_prev();
+        while let Some(prev) = cursor {
+            if let Some(&pos) = positions.get(&prev) {
+                before = Some(pos);
+                break;
+            }
+            unnumbered.push(prev);
+            cursor = prev.deref(ctx).get_prev();
+        }
+        unnumbered.reverse();
+        unnumbered.push(item);
+        // `n`: the position of the item immediately after `x_k` (if any).
+        let mut after = None;
+        let mut cursor = item.deref(ctx).get_next();
+        while let Some(next) = cursor {
+            if let Some(&pos) = positions.get(&next) {
+                after = Some(pos);
+                break;
+            }
+            unnumbered.push(next);
+            cursor = next.deref(ctx).get_next();
+        }
+
+        let k = unnumbered.len() as u64;
+        let room = (k + 1).saturating_mul(STRIDE);
+        let bounds = match (before, after) {
+            (Some(p), Some(n)) => Some((p, n)),
+            (Some(p), None) => Some((p, p.saturating_add(room))),
+            (None, Some(n)) => Some((n.saturating_sub(room), n)),
+            // `unnumbered` is the whole list.
+            (None, None) => None,
+        };
+        let spread = bounds
+            .map(|(p, n)| (p, (n - p) / (k + 1)))
+            .filter(|&(_, step)| step > 0);
+        match spread {
+            Some((p, step)) => {
+                for (i, x) in (1..).zip(unnumbered) {
+                    positions.insert(x, p + i * step);
+                }
+            }
+            None => {
+                *positions = list
+                    .deref(ctx)
+                    .iter(ctx)
+                    .zip(0u64..)
+                    .map(|(x, j)| {
+                        let pos = j
+                            .checked_mul(STRIDE)
+                            .and_then(|offset| FIRST_POSITION.checked_add(offset))
+                            .expect("too many items in a list to number");
+                        (x, pos)
+                    })
+                    .collect();
+            }
+        }
+        positions
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use super::{OpOrderAnalysis, STRIDE};
+    use super::{BlockOrderAnalysis, OpOrderAnalysis, STRIDE};
     use crate::{
         basic_block::BasicBlock,
         context::{Context, Ptr},
@@ -218,6 +308,7 @@ mod tests {
         linked_list::ContainsLinkedList,
         op::Op,
         operation::Operation,
+        region::Region,
     };
 
     /// An op for convenient testing.
@@ -320,5 +411,56 @@ mod tests {
         op_other.insert_at_back(other_block, ctx);
         assert!(!op_order.strictly_precedes_in_block(ctx, op_a, op_other));
         assert!(!op_order.strictly_precedes_in_block(ctx, op_other, op_a));
+    }
+
+    /// Validate `block_order` for every pair of blocks in `region`.
+    fn assert_block_order(
+        ctx: &Context,
+        block_order: &mut BlockOrderAnalysis,
+        region: Ptr<Region>,
+    ) {
+        let blocks: Vec<_> = region.deref(ctx).iter(ctx).collect();
+        for (i, &x) in blocks.iter().enumerate() {
+            for (j, &y) in blocks.iter().enumerate() {
+                assert_eq!(
+                    block_order.strictly_precedes_in_region(ctx, x, y),
+                    i < j,
+                    "blocks {i} and {j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn block_order_in_region() {
+        let ctx = &mut Context::new();
+        let op = Operation::new(
+            ctx,
+            NopOp::get_concrete_op_info(),
+            vec![],
+            vec![],
+            vec![],
+            1,
+        );
+        let region = op.deref(ctx).get_region(0);
+        let block_a = BasicBlock::new(ctx, None, vec![]);
+        block_a.insert_at_back(region, ctx);
+        let block_b = BasicBlock::new(ctx, None, vec![]);
+        block_b.insert_at_back(region, ctx);
+        let block_order = &mut BlockOrderAnalysis::default();
+        assert_block_order(ctx, block_order, region);
+
+        // Queries must give correct results after inserting a new block,
+        // even when not explicitly invalidated.
+        let block_mid = BasicBlock::new(ctx, None, vec![]);
+        block_mid.insert_after(ctx, block_a);
+        assert_block_order(ctx, block_order, region);
+
+        // When a block is moved within the region,
+        // `invalidate_block` must ensure correct query results.
+        block_a.unlink(ctx);
+        block_a.insert_at_back(region, ctx);
+        block_order.invalidate_block(ctx, block_a);
+        assert_block_order(ctx, block_order, region);
     }
 }
