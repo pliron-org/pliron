@@ -19,13 +19,14 @@ use pliron::{
         dialect_conversion::{
             DialectConversion, DialectConversionRewriter, OperandsInfo, apply_dialect_conversion,
         },
+        dialect_legality::{DialectLegality, DialectLegalityErr, check_dialect_legality},
         inserter::Inserter,
         rewriter::Rewriter,
     },
     linked_list::ContainsLinkedList,
     op::Op,
     operation::Operation,
-    result::Result,
+    result::{ErrorKind, Result},
     r#type::{TypeHandle, Typed},
     value::{DefiningEntity, Value},
 };
@@ -97,6 +98,22 @@ pub struct ForwardToSuccOp;
 impl ForwardToSuccOp {
     fn new(ctx: &mut Context, value: pliron::value::Value, succ: Ptr<BasicBlock>) -> Self {
         Operation::new_op::<Self>(ctx, vec![], vec![value], vec![succ], 0)
+    }
+}
+
+/// /// Allows integers of up to 16 bits, and their producers.
+struct NarrowIntLegality;
+
+impl DialectLegality for NarrowIntLegality {
+    fn is_op_legal(&self, ctx: &Context, op: Ptr<Operation>) -> bool {
+        Operation::get_op::<ProducerOp>(op, ctx)
+            .is_none_or(|producer| value_width(ctx, producer.get_result(ctx)) <= 16)
+    }
+
+    fn is_type_legal(&self, ctx: &Context, ty: TypeHandle) -> bool {
+        ty.deref(ctx)
+            .downcast_ref::<IntegerType>()
+            .is_none_or(|int_ty| int_ty.width() <= 16)
     }
 }
 
@@ -186,9 +203,20 @@ fn dialect_conversion_defs_before_uses() -> Result<()> {
     let consumer = ConsumerOp::new(ctx, producer.get_result(ctx));
     consumer.get_operation().insert_at_back(body, ctx);
 
+    // The 64-bit producer must be reported as illegal before conversion.
+    let err = check_dialect_legality(ctx, &NarrowIntLegality, module.get_operation())
+        .expect_err("64-bit producer must be illegal");
+    assert!(matches!(
+        err.err.downcast_ref::<DialectLegalityErr>(),
+        Some(DialectLegalityErr::IllegalOp(_))
+    ));
+
     let mut conversion = WidthConversion::default();
     apply_dialect_conversion(ctx, &mut conversion, module.get_operation())?;
     assert!(conversion.saw_consumer);
+
+    // The conversion must leave behind only legal operations.
+    check_dialect_legality(ctx, &NarrowIntLegality, module.get_operation())?;
 
     Ok(())
 }
@@ -554,8 +582,20 @@ fn dialect_conversion_dead_block_arg_type_conversion() -> Result<()> {
     let dead_block = BasicBlock::new(ctx, Some(ident!("dead")), vec![i64_ty]);
     dead_block.insert_at_back(region, ctx);
 
+    // The 64-bit block argument must be reported as illegal before conversion.
+    let err = check_dialect_legality(ctx, &NarrowIntLegality, module.get_operation())
+        .expect_err("64-bit block argument must be illegal");
+    assert!(matches!(err.kind, ErrorKind::InvalidInput));
+    assert!(matches!(
+        err.err.downcast_ref::<DialectLegalityErr>(),
+        Some(DialectLegalityErr::IllegalType { .. })
+    ));
+
     let mut conversion = ConsumerOnlyConversion::default();
     apply_dialect_conversion(ctx, &mut conversion, module.get_operation())?;
+
+    // Check that conversion leaves only legal block argument types.
+    check_dialect_legality(ctx, &NarrowIntLegality, module.get_operation())?;
 
     let dead_arg = dead_block.deref(ctx).get_argument(0);
     let dead_arg_width = dead_arg
