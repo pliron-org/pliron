@@ -14,11 +14,9 @@ use llvm_sys::{
     target::{
         LLVM_InitializeAllAsmParsers, LLVM_InitializeAllAsmPrinters,
         LLVM_InitializeAllDisassemblers, LLVM_InitializeAllTargetInfos,
-        LLVM_InitializeAllTargetMCs, LLVM_InitializeAllTargets, LLVM_InitializeNativeAsmParser,
-        LLVM_InitializeNativeAsmPrinter, LLVM_InitializeNativeDisassembler,
-        LLVM_InitializeNativeTarget, LLVMABIAlignmentOfType, LLVMABISizeOfType,
-        LLVMCopyStringRepOfTargetData, LLVMCreateTargetData, LLVMDisposeTargetData,
-        LLVMOffsetOfElement, LLVMPointerSizeForAS, LLVMPreferredAlignmentOfType,
+        LLVM_InitializeAllTargetMCs, LLVM_InitializeAllTargets, LLVMABIAlignmentOfType,
+        LLVMABISizeOfType, LLVMCopyStringRepOfTargetData, LLVMCreateTargetData,
+        LLVMDisposeTargetData, LLVMOffsetOfElement, LLVMPointerSizeForAS, LLVMPreferredAlignmentOfType,
         LLVMSizeOfTypeInBits, LLVMStoreSizeOfType, LLVMTargetDataRef,
     },
     target_machine::{
@@ -31,6 +29,16 @@ use std::{
     mem::MaybeUninit,
     sync::{Mutex, PoisonError},
 };
+
+// Since LLVM 23 the native-target initializers are `static inline` in
+// llvm-c/Target.h and have no external linkage; `native_target.c` (built by
+// build.rs) provides the symbols for whatever target the C compiler builds.
+unsafe extern "C" {
+    fn pliron_llvm_initialize_native_target() -> std::os::raw::c_int;
+    fn pliron_llvm_initialize_native_asm_parser() -> std::os::raw::c_int;
+    fn pliron_llvm_initialize_native_asm_printer() -> std::os::raw::c_int;
+    fn pliron_llvm_initialize_native_disassembler() -> std::os::raw::c_int;
+}
 
 /// Exclusive access to LLVM's target registry.
 static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
@@ -87,7 +95,7 @@ pub fn llvm_initialize_all_disassemblers() {
 
 /// LLVM_InitializeNativeTarget
 pub fn llvm_initialize_native_target() -> Result<(), String> {
-    if !with_registry_lock(|| unsafe { LLVM_InitializeNativeTarget().to_bool() }) {
+    if !with_registry_lock(|| unsafe { pliron_llvm_initialize_native_target().to_bool() }) {
         Ok(())
     } else {
         Err("Failed to initialize native target".to_string())
@@ -96,7 +104,7 @@ pub fn llvm_initialize_native_target() -> Result<(), String> {
 
 /// LLVM_InitializeNativeAsmParser
 pub fn llvm_initialize_native_asm_parser() -> Result<(), String> {
-    if !with_registry_lock(|| unsafe { LLVM_InitializeNativeAsmParser().to_bool() }) {
+    if !with_registry_lock(|| unsafe { pliron_llvm_initialize_native_asm_parser().to_bool() }) {
         Ok(())
     } else {
         Err("Failed to initialize native asm parser".to_string())
@@ -105,7 +113,7 @@ pub fn llvm_initialize_native_asm_parser() -> Result<(), String> {
 
 /// LLVM_InitializeNativeAsmParser
 pub fn llvm_initialize_native_asm_printer() -> Result<(), String> {
-    if !with_registry_lock(|| unsafe { LLVM_InitializeNativeAsmPrinter().to_bool() }) {
+    if !with_registry_lock(|| unsafe { pliron_llvm_initialize_native_asm_printer().to_bool() }) {
         Ok(())
     } else {
         Err("Failed to initialize native asm printer".to_string())
@@ -114,7 +122,7 @@ pub fn llvm_initialize_native_asm_printer() -> Result<(), String> {
 
 /// LLVM_InitializeNativeDisassembler
 pub fn llvm_initialize_native_disassembler() -> Result<(), String> {
-    if !with_registry_lock(|| unsafe { LLVM_InitializeNativeDisassembler().to_bool() }) {
+    if !with_registry_lock(|| unsafe { pliron_llvm_initialize_native_disassembler().to_bool() }) {
         Ok(())
     } else {
         Err("Failed to initialize native disassembler".to_string())
