@@ -525,7 +525,7 @@ pub fn apply_dialect_conversion<C: DialectConversion>(
     Ok(driver.rewriter.is_modified().into())
 }
 
-/// Make [DialectConversion] into a [Pass]
+/// Run [apply_dialect_conversion] as a [Pass].
 pub struct PassWrapper<C: DialectConversion> {
     name: &'static str,
     conversion: C,

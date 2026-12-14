@@ -6,6 +6,7 @@
 pub mod cloning;
 pub mod decontext;
 pub mod dialect_conversion;
+pub mod dialect_legality;
 pub mod equivalence;
 pub mod inserter;
 pub mod listener;
