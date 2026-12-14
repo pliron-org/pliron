@@ -101,7 +101,7 @@ impl ForwardToSuccOp {
     }
 }
 
-/// /// Allows integers of up to 16 bits, and their producers.
+/// Allows integers of up to 16 bits, and their producers.
 struct NarrowIntLegality;
 
 impl DialectLegality for NarrowIntLegality {
