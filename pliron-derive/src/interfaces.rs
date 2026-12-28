@@ -168,8 +168,8 @@ pub(crate) fn attr_interface_obj_traits(
     })
 }
 
-/// Whether an interface impl must also be registered for casting boxed objects
-/// (i.e., with `boxed_type_to_trait!`, in addition to `type_to_trait!`).
+/// Optional registration for casting boxed objects with `boxed_type_to_trait!`
+/// (in addition to `type_to_trait!`).
 enum RegisterBoxedCast {
     Register,
     Skip,
@@ -189,7 +189,7 @@ pub(crate) struct InterfaceImplOpts {
     interface_verifiers_slice: Path,
     /// Type of the `__all_verifiers` function.
     all_verifiers_fn_type: Path,
-    /// Whether to register casts for boxed values.
+    /// Optional registration for boxed casting.
     register_boxed_cast: RegisterBoxedCast,
     /// Controls marker-trait implementations for registered types.
     impls_marker_trait: ImplsMarkerTrait,

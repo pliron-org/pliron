@@ -12,6 +12,7 @@ pub mod inserter;
 pub mod listener;
 pub mod match_rewrite;
 pub mod rewriter;
+pub mod serde;
 
 use core::ops::{BitOr, BitOrAssign};
 
