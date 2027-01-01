@@ -48,6 +48,7 @@ use crate::{
     dyn_clone::DynClone,
     identifier::Identifier,
     impl_printable_for_display, input_err, input_error,
+    irbuild::serde::{Deserialize, Deserializer, Serialize},
     irfmt::{
         parsers::{attr_parser, delimited_list_parser, spaced, spanned},
         printers::iter_with_sep,
@@ -215,7 +216,9 @@ impl From<AttributeDictContainer> for AttributeDict {
 /// Basic functionality that every attribute in the IR must implement.
 ///
 /// See [module](crate::attribute) documentation for more information.
-pub trait Attribute: Printable + Verify + Downcast + Sync + Send + DynClone + Debug {
+pub trait Attribute:
+    Printable + Serialize + Verify + Downcast + Sync + Send + DynClone + Debug
+{
     /// Compute and get the hash for this instance of Self.
     /// Hash collisions can be a possibility.
     fn hash_attr(&self) -> TypeValueHash;
@@ -239,13 +242,15 @@ pub trait Attribute: Printable + Verify + Downcast + Sync + Send + DynClone + De
     /// Register this attribute's [AttrId] in the dialect it belongs to.
     fn register<A: Attribute>(ctx: &mut Context)
     where
-        Self: Sized + Parsable<Arg = (), Parsed = A>,
+        Self: Sized + Parsable<Arg = (), Parsed = A> + Deserialize,
     {
         let attr_parser: AttrParserFn = |parsable_state, &()| {
             Self::parse(parsable_state, ()).map(|(attr, r)| -> (AttrObj, _) { (Box::new(attr), r) })
         };
+        let deserializer: AttrDeserializeFn =
+            |ctx, r| Self::deserialize(ctx, r).map(|attr| -> AttrObj { Box::new(attr) });
         let attrid = Self::get_attr_id_static();
-        Dialect::register(ctx, &attrid.dialect).add_attr(attrid.clone(), attr_parser);
+        Dialect::register(ctx, &attrid.dialect).add_attr(attrid.clone(), attr_parser, deserializer);
     }
 }
 impl_downcast!(Attribute);
@@ -257,6 +262,11 @@ pub type AttrObj = Box<dyn Attribute>;
 /// A storable function pointer to parse a specific [Attribute].
 /// The [Attribute]'s [Dialect] maps an [AttrId] to such a parser.
 pub(crate) type AttrParserFn = for<'a> fn(&mut StateStream<'a>, &'a ()) -> ParseResult<'a, AttrObj>;
+
+/// A storable function pointer to deserialize a specific [Attribute].
+/// The [Attribute]'s [Dialect] maps an [AttrId] to such a deserializer.
+pub(crate) type AttrDeserializeFn =
+    for<'t, 'a> fn(&mut Context, &mut Deserializer<'t, 'a>) -> Result<AttrObj>;
 
 impl PartialEq for AttrObj {
     fn eq(&self, other: &Self) -> bool {

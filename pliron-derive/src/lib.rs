@@ -6,6 +6,7 @@ mod derive_decontext;
 mod derive_entity;
 mod derive_format;
 mod derive_op;
+mod derive_serde;
 mod derive_type;
 mod interfaces;
 mod irfmt;
@@ -38,12 +39,12 @@ type IMap<K, V> = indexmap::IndexMap<K, V, rustc_hash::FxBuildHasher>;
 /// Usage:
 ///
 /// ```
-/// use pliron::derive::{def_attribute, format_attribute, verify_succ};
+/// use pliron::derive::{Deserialize, Serialize, def_attribute, format_attribute, verify_succ};
 ///
 /// #[verify_succ]
 /// #[def_attribute("my_dialect.attribute")]
 /// #[format_attribute]
-/// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// pub struct StringAttr(String);
 /// # use pliron::{printable::{State, Printable}, context::Context};
 /// ```
@@ -71,11 +72,11 @@ pub fn def_attribute(args: TokenStream, input: TokenStream) -> TokenStream {
 /// Usage:
 ///
 /// ```
-/// use pliron::derive::{def_type, format_type, verify_succ};
+/// use pliron::derive::{Deserialize, Serialize, def_type, format_type, verify_succ};
 /// #[verify_succ]
 /// #[def_type("my_dialect.unit")]
 /// #[format_type]
-/// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// pub struct UnitType;
 /// ```
 #[proc_macro_attribute]
@@ -97,14 +98,14 @@ pub fn def_type(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// ### Named fields struct:
 /// ```
-/// use pliron::derive::{def_type, derive_type_get, format_type, verify_succ};
+/// use pliron::derive::{Deserialize, Serialize, def_type, derive_type_get, format_type, verify_succ};
 /// use pliron::context::Context;
 ///
 /// #[verify_succ]
 /// #[def_type("my_dialect.vector_type")]
 /// #[format_type]
 /// #[derive_type_get]  // Auto-generates get method
-/// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// pub struct VectorType {
 ///     elem_ty: u32,
 ///     num_elems: u32,
@@ -118,14 +119,14 @@ pub fn def_type(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// ### Tuple struct:
 /// ```
-/// use pliron::derive::{def_type, derive_type_get, format_type, verify_succ};
+/// use pliron::derive::{Deserialize, Serialize, def_type, derive_type_get, format_type, verify_succ};
 /// use pliron::context::Context;
 ///
 /// #[verify_succ]
 /// #[def_type("my_dialect.tuple_type")]
 /// #[format_type]
 /// #[derive_type_get]  // Auto-generates get method
-/// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// pub struct TupleType(u32, String, bool);
 ///
 /// // Usage of the auto-generated get method:
@@ -136,14 +137,14 @@ pub fn def_type(args: TokenStream, input: TokenStream) -> TokenStream {
 ///
 /// ### Unit struct:
 /// ```
-/// use pliron::derive::{def_type, derive_type_get, format_type, verify_succ};
+/// use pliron::derive::{Deserialize, Serialize, def_type, derive_type_get, format_type, verify_succ};
 /// use pliron::context::Context;
 ///
 /// #[verify_succ]
 /// #[def_type("my_dialect.unit_type")]
 /// #[format_type]
 /// #[derive_type_get]  // Auto-generates get method
-/// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 /// pub struct UnitType;
 ///
 /// // Usage of the auto-generated get method:
@@ -177,6 +178,30 @@ pub fn derive_type_get(args: TokenStream, input: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn verify_succ(args: TokenStream, input: TokenStream) -> TokenStream {
     to_token_stream(verify_succ::verify_succ_impl(args.into(), input.into()))
+}
+
+/// `#[serde_text]`: Implement [Serialize](../pliron/irbuild/serde/trait.Serialize.html)
+/// and [Deserialize](../pliron/irbuild/serde/trait.Deserialize.html) by writing and reading
+/// [printed](../pliron/printable/trait.Printable.html) text.
+///
+/// This leaves the original item unchanged and adds:
+/// `impl Serialize for T {}` and `impl Deserialize for T {}`.
+///
+/// Usage:
+///
+/// ```
+/// use pliron::derive::{def_attribute, format_attribute, serde_text, verify_succ};
+///
+/// #[verify_succ]
+/// #[serde_text]
+/// #[def_attribute("my_dialect.name_attr")]
+/// #[format_attribute]
+/// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// pub struct NameAttr(String);
+/// ```
+#[proc_macro_attribute]
+pub fn serde_text(args: TokenStream, input: TokenStream) -> TokenStream {
+    to_token_stream(derive_serde::serde_text(args.into(), input.into()))
 }
 
 /// `#[def_op(...)]`: Create a new IR operation.
@@ -345,8 +370,8 @@ pub fn results(args: TokenStream, input: TokenStream) -> TokenStream {
 ///   1. A named variable `$name` specifies a named struct field.
 ///   2. An unnamed variable `$i` specifies the i'th field of a tuple struct.
 ///
-/// Struct (or tuple) fields that are either [Option] or [Vec] (or an array) must to be specified
-/// using the `opt` and `vec` directives respectively (i.e., a format string is mandatory).
+/// [Option], [Vec] or array fields (of a struct or tuple) may use the `opt` and `vec` directives
+/// for syntax customization.
 ///
 /// The `opt` directive takes one mandatory argument, a variable specifying the field name with
 /// type `Option`. It also supports optional `label` and `delimiters` directives:
@@ -685,6 +710,9 @@ pub fn op_interface_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 ///   Expands to [format_type].
 /// - `verifier = "succ"`: Verifier implementation, currently only "succ" is supported (optional).\
 ///   Expands to [macro@verify_succ].
+/// - `serde = "text"` or `serde = "fields"`: Binary (de)serialization (optional).\
+///   `"text"` expands to [macro@serde_text], and `"fields"` expands to
+///   [`#[derive(Serialize, Deserialize)]`](derive@Serialize).
 /// - `generate_get = true/false`: Whether to generate a get method for the type (optional, default: false).\
 ///   Expands to [derive_type_get].
 ///
@@ -694,7 +722,7 @@ pub fn op_interface_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// ```
 /// use pliron::derive::pliron_type;
 ///
-/// #[pliron_type(name = "test.unit_type", format, verifier = "succ")]
+/// #[pliron_type(name = "test.unit_type", serde = "text", format, verifier = "succ")]
 /// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// pub struct UnitType;
 /// ```
@@ -704,7 +732,7 @@ pub fn op_interface_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// use pliron::derive::pliron_type;
 ///
 /// #[pliron_type(
-///     name = "test.flags_type",
+///     name = "test.flags_type", serde = "text",
 ///     format = "`type` `{` $flags `}`",
 ///     verifier = "succ"
 /// )]
@@ -719,7 +747,7 @@ pub fn op_interface_impl(_attr: TokenStream, item: TokenStream) -> TokenStream {
 /// use pliron::derive::pliron_type;
 ///
 /// #[pliron_type(
-///     name = "test.vector_type",
+///     name = "test.vector_type", serde = "text",
 ///     generate_get = true,
 ///     format,
 ///     verifier = "succ"
@@ -746,6 +774,9 @@ pub fn pliron_type(args: TokenStream, input: TokenStream) -> TokenStream {
 ///   Expands to [format_attribute].
 /// - `verifier = "succ"`: Verifier implementation, currently only "succ" is supported (optional).\
 ///   Expands to [macro@verify_succ].
+/// - `serde = "text"` or `serde = "fields"`: Binary (de)serialization (optional).\
+///   `"text"` expands to [macro@serde_text], and `"fields"` expands to
+///   [`#[derive(Serialize, Deserialize)]`](derive@Serialize).
 ///
 /// ## Examples
 ///
@@ -753,7 +784,7 @@ pub fn pliron_type(args: TokenStream, input: TokenStream) -> TokenStream {
 /// ```
 /// use pliron::derive::pliron_attr;
 ///
-/// #[pliron_attr(name = "test.string_attr", format, verifier = "succ")]
+/// #[pliron_attr(name = "test.string_attr", serde = "text", format, verifier = "succ")]
 /// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 /// struct StringAttr {
 ///     value: String,
@@ -765,7 +796,7 @@ pub fn pliron_type(args: TokenStream, input: TokenStream) -> TokenStream {
 /// use pliron::derive::pliron_attr;
 ///
 /// #[pliron_attr(
-///     name = "test.string_attr",
+///     name = "test.string_attr", serde = "text",
 ///     format = "`attr` `(` $value `)`",
 ///     verifier = "succ"
 /// )]
@@ -981,12 +1012,12 @@ pub fn attr_interface(_attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Usage:
 /// ```
-/// use pliron::derive::{attr_interface, attr_interface_impl, def_attribute, format_attribute, verify_succ};
+/// use pliron::derive::{Deserialize, Serialize, attr_interface, attr_interface_impl, def_attribute, format_attribute, verify_succ};
 ///
 /// #[verify_succ]
 /// #[def_attribute("dialect.name")]
 /// #[format_attribute]
-/// #[derive(PartialEq, Eq, Clone, Debug, Hash)]
+/// #[derive(PartialEq, Eq, Clone, Debug, Hash, Serialize, Deserialize)]
 /// struct MyAttr { }
 ///
 ///     /// My first attribute interface.
@@ -1083,12 +1114,12 @@ pub fn type_interface(_attr: TokenStream, item: TokenStream) -> TokenStream {
 ///
 /// Usage:
 /// ```
-/// use pliron::derive::{def_type, format_type, type_interface, type_interface_impl, verify_succ};
+/// use pliron::derive::{Deserialize, Serialize, def_type, format_type, type_interface, type_interface_impl, verify_succ};
 ///
 /// #[verify_succ]
 /// #[def_type("dialect.name")]
 /// #[format_type]
-/// #[derive(PartialEq, Eq, Clone, Debug, Hash)]
+/// #[derive(PartialEq, Eq, Clone, Debug, Hash, Serialize, Deserialize)]
 /// struct MyType { }
 ///
 /// #[type_interface]
@@ -1224,7 +1255,7 @@ pub fn clone_into_context(input: TokenStream) -> TokenStream {
 ///     irbuild::decontext::CloneIntoContext as _, printable::Printable,
 /// };
 ///
-/// #[pliron_attr(name = "test.point_attr", format = "`<` $x `>`", verifier = "succ")]
+/// #[pliron_attr(name = "test.point_attr", serde = "text", format = "`<` $x `>`", verifier = "succ")]
 /// #[derive(Debug, Clone, PartialEq, Eq, Hash, CloneIntoContext, CloneAttributeIntoContext)]
 /// struct PointAttr {
 ///     x: i32,
@@ -1263,7 +1294,7 @@ pub fn clone_attribute_into_context(input: TokenStream) -> TokenStream {
 /// };
 ///
 /// #[pliron_type(
-///     name = "test.point_type",
+///     name = "test.point_type", serde = "text",
 ///     format = "`<` $x `>`",
 ///     generate_get = true,
 ///     verifier = "succ"
@@ -1284,4 +1315,100 @@ pub fn clone_type_into_context(input: TokenStream) -> TokenStream {
     to_token_stream(derive_decontext::derive_clone_type_into_context(
         input.into(),
     ))
+}
+
+/// Implement [Serialize](../pliron/irbuild/serde/trait.Serialize.html)
+/// for a struct or enum by serializing each field in declaration order.
+///
+/// Every field must already implement the trait.
+/// For an enum, the variant's index is written first.
+///
+/// Usage:
+///
+/// ```
+/// use pliron::{
+///     builtin::types::{IntegerType, Signedness},
+///     context::Context,
+///     derive::{Deserialize, Serialize, pliron_type},
+///     r#type::{Type, TypeHandle},
+/// };
+///
+/// #[pliron_type(name = "test.pair_type", format, generate_get = true, verifier = "succ")]
+/// #[derive(Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// struct PairType {
+///     first: TypeHandle,
+///     second: u32,
+/// }
+///
+/// let ctx = Context::new();
+/// let i32_ty = IntegerType::get(&ctx, 32, Signedness::Signed).into();
+/// let _pair = PairType::get(&ctx, i32_ty, 8);
+/// ```
+///
+/// This fails to compile because `NotSerializable` doesn't implement `Serialize`:
+/// ```compile_fail
+/// use pliron::derive::Serialize;
+///
+/// struct NotSerializable;
+///
+/// #[derive(Serialize)]
+/// struct MyAttr {
+///     val: NotSerializable,
+/// }
+/// ```
+#[proc_macro_derive(Serialize)]
+pub fn serialize(input: TokenStream) -> TokenStream {
+    to_token_stream(derive_serde::derive_serialize(input.into()))
+}
+
+/// Implement [Deserialize](../pliron/irbuild/serde/trait.Deserialize.html)
+/// for a struct or enum by deserializing each field in declaration order.
+///
+/// Requirements:
+/// - For every field `f: F`:
+///   - `F` must implement [Deserialize](../pliron/irbuild/serde/trait.Deserialize.html), and
+///   - `F: FromDeserialized<F::Parsed>`.
+/// - `Self::Parsed: FromDeserialized<Self>`.
+///
+/// See [FromDeserialized](../pliron/irbuild/serde/trait.FromDeserialized.html) and
+/// [Parsed](../pliron/parsable/trait.Parsable.html#associatedtype.Parsed).
+///
+/// Given `impl<T> FromDeserialized<T> for T`, the `FromDeserialized`
+/// requirements above are always satisfied for a type `T` with `T::Parsed = T`
+/// (or equivalently, when `F::Parsed = F` and `Self::Parsed = Self`).
+///
+/// For an enum, the variant's index is read first.
+///
+/// Usage:
+///
+/// ```
+/// use pliron::derive::{Deserialize, Serialize, format, pliron_attr};
+///
+/// #[format]
+/// #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// enum Rounding {
+///     Nearest,
+///     Truncate { bits: u32 },
+/// }
+///
+/// #[pliron_attr(name = "test.rounding_attr", format = "$0", serde = "fields", verifier = "succ")]
+/// #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// struct RoundingAttr(Rounding);
+/// ```
+///
+/// This fails to compile because the [Parsed](../pliron/parsable/trait.Parsable.html#associatedtype.Parsed)
+/// type of `IntegerType` is `TypedHandle<IntegerType>`, and there is no
+/// `FromDeserialized<TypedHandle<IntegerType>>` impl for `IntegerType`:
+/// ```compile_fail
+/// use pliron::{builtin::types::IntegerType, derive::{Deserialize, Serialize, format}};
+///
+/// #[format]
+/// #[derive(Serialize, Deserialize)]
+/// struct Holder {
+///     ty: IntegerType,
+/// }
+/// ```
+#[proc_macro_derive(Deserialize)]
+pub fn deserialize(input: TokenStream) -> TokenStream {
+    to_token_stream(derive_serde::derive_deserialize(input.into()))
 }

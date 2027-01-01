@@ -341,7 +341,12 @@ impl TestAttrInterfaceX for StringAttr {}
 #[attr_interface_impl]
 impl TestAttrInterfaceX for IntegerAttr {}
 
-#[pliron_attr(name = "test.my_attr", format = "`<` $ty `>`", verifier = "succ")]
+#[pliron_attr(
+    name = "test.my_attr",
+    serde = "text",
+    format = "`<` $ty `>`",
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct MyAttr {
     ty: TypeHandle,
@@ -410,7 +415,12 @@ fn test_boxed_attr_interface_obj() {
 static TEST_ATTR_VERIFIERS_OUTPUT: LazyLock<Mutex<String>> =
     LazyLock::new(|| Mutex::new("".into()));
 
-#[pliron_attr(name = "test.verify_intr_attr", format, verifier = "succ")]
+#[pliron_attr(
+    name = "test.verify_intr_attr",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct VerifyIntrAttr {}
 
@@ -503,7 +513,12 @@ trait TestAttrInterfaceGeneric3<T: Clone>:
     }
 }
 
-#[pliron_attr(name = "test.verify_intr_attr_generic", format, verifier = "succ")]
+#[pliron_attr(
+    name = "test.verify_intr_attr_generic",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct VerifyIntrAttrGeneric {}
 
@@ -550,7 +565,12 @@ trait TestAttrEnumInterface {
     }
 }
 
-#[pliron_attr(name = "test.verify_intr_attr_enum", format, verifier = "succ")]
+#[pliron_attr(
+    name = "test.verify_intr_attr_enum",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 enum VerifyIntrAttrEnum {
     Unit,
@@ -595,7 +615,12 @@ trait TestAttrEnumGenericInterface<T: Clone> {
     }
 }
 
-#[pliron_attr(name = "test.verify_intr_attr_enum_generic", format, verifier = "succ")]
+#[pliron_attr(
+    name = "test.verify_intr_attr_enum_generic",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 enum VerifyIntrAttrEnumGeneric {
     Unit,
@@ -640,7 +665,12 @@ impl TestTypeInterfaceX for IntegerType {}
 static TEST_TYPE_VERIFIERS_OUTPUT: LazyLock<Mutex<String>> =
     LazyLock::new(|| Mutex::new("".into()));
 
-#[pliron_type(name = "test.verify_intr_type", format, verifier = "succ")]
+#[pliron_type(
+    name = "test.verify_intr_type",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct VerifyIntrType {}
 #[type_interface_impl]
@@ -743,7 +773,12 @@ trait TestTypeInterfaceGeneric3<T: Clone>:
     }
 }
 
-#[pliron_type(name = "test.verify_intr_type_generic", format, verifier = "succ")]
+#[pliron_type(
+    name = "test.verify_intr_type_generic",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct VerifyIntrTypeGeneric {}
 
@@ -790,7 +825,12 @@ trait TestTypeEnumInterface {
     }
 }
 
-#[pliron_type(name = "test.verify_intr_type_enum", format, verifier = "succ")]
+#[pliron_type(
+    name = "test.verify_intr_type_enum",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 enum VerifyIntrTypeEnum {
     Unit,
@@ -835,7 +875,12 @@ trait TestTypeEnumGenericInterface<T: Clone> {
     }
 }
 
-#[pliron_type(name = "test.verify_intr_type_enum_generic", format, verifier = "succ")]
+#[pliron_type(
+    name = "test.verify_intr_type_enum_generic",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Clone, Debug, Hash)]
 enum VerifyIntrTypeEnumGeneric {
     Unit,
@@ -937,6 +982,7 @@ fn test_no_inbuilt_verify2() -> Result<()> {
 
 #[pliron_attr(
     name = "test.outline_test_attr",
+    serde = "text",
     format = "`<` $ty `>`",
     verifier = "succ"
 )]
@@ -979,6 +1025,7 @@ fn test_outline_attr() -> Result<()> {
 
 #[pliron_attr(
     name = "test.outline_print_once_test_attr",
+    serde = "text",
     format = "`<` $ty `>`",
     verifier = "succ"
 )]

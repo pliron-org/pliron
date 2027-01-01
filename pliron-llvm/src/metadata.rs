@@ -265,7 +265,7 @@ impl Parsable for MdNodeAttr {
 /// from anywhere in the module, by its [index](MdNodeId) in this table.
 ///
 /// Printed as `[#0 = !{...}, #1 = distinct !{...}]`.
-#[pliron_attr(name = "llvm.md_table", verifier = "succ")]
+#[pliron_attr(name = "llvm.md_table", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Debug, Hash, Default)]
 pub struct MdTableAttr(Vec<MdNodeAttr>);
 
@@ -396,7 +396,7 @@ impl Parsable for MdTableAttr {
 /// `!5` under kind `tbaa`.
 ///
 /// Printed as `["tbaa" = #5, "llvm.loop" = #14]`.
-#[pliron_attr(name = "llvm.md_attachments", verifier = "succ")]
+#[pliron_attr(name = "llvm.md_attachments", serde = "fields", verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Debug, Hash, Default)]
 pub struct MdAttachmentsAttr(Vec<(String, MdNodeId)>);
 
@@ -487,7 +487,7 @@ impl Parsable for MdAttachmentsAttr {
 /// a module level list of nodes under a name, such as `!llvm.module.flags = !{!0, !1}`.
 ///
 /// Printed as `["llvm.module.flags" = [#0, #1], "llvm.ident" = [#4]]`.
-#[pliron_attr(name = "llvm.named_md", verifier = "succ")]
+#[pliron_attr(name = "llvm.named_md", serde = "fields", verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Debug, Hash, Default)]
 pub struct NamedMdAttr(Vec<(String, Vec<MdNodeId>)>);
 

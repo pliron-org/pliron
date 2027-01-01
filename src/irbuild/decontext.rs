@@ -337,6 +337,7 @@ mod tests {
     /// An attribute that impls `CloneIntoContext`.
     #[pliron_attr(
         name = "test.decontext_attr",
+        serde = "text",
         format = "`<` $val `>`",
         verifier = "succ"
     )]
@@ -354,7 +355,11 @@ mod tests {
 
     /// Same as [TestAttr], but with derived impls,
     /// to validate the derive macros end-to-end.
-    #[pliron_attr(name = "test.decontext_derived_attr", verifier = "succ")]
+    #[pliron_attr(
+        name = "test.decontext_derived_attr",
+        serde = "text",
+        verifier = "succ"
+    )]
     #[derive(
         PartialEq, Eq, Clone, Debug, Hash, StableHash, CloneIntoContext, CloneAttributeIntoContext,
     )]
@@ -404,7 +409,12 @@ mod tests {
     }
 
     /// An attribute that doesn't impl `CloneIntoContext`.
-    #[pliron_attr(name = "test.decontext_attr_unregistered", format, verifier = "succ")]
+    #[pliron_attr(
+        name = "test.decontext_attr_unregistered",
+        serde = "text",
+        format,
+        verifier = "succ"
+    )]
     #[derive(PartialEq, Eq, Clone, Debug, Hash)]
     struct TestNoCloneIntoContextAttr;
 
@@ -442,6 +452,7 @@ mod tests {
     /// A type that impls `CloneIntoContext`.
     #[pliron_type(
         name = "test.decontext_type",
+        serde = "text",
         format = "`<` $val `>`",
         generate_get = true,
         verifier = "succ"
@@ -462,6 +473,7 @@ mod tests {
     /// to validate the derive macros end-to-end.
     #[pliron_type(
         name = "test.decontext_derived_type",
+        serde = "text",
         generate_get = true,
         verifier = "succ"
     )]
@@ -516,6 +528,7 @@ mod tests {
     /// A type that doesn't impl `CloneIntoContext`.
     #[pliron_type(
         name = "test.decontext_type_unregistered",
+        serde = "text",
         format,
         generate_get = true,
         verifier = "succ"

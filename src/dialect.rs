@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::fmt::Display;
 
 use crate::{
-    attribute::{AttrId, AttrParserFn},
+    attribute::{AttrDeserializeFn, AttrId, AttrParserFn},
     combine::Parser,
     context::Context,
     identifier::Identifier,
@@ -17,7 +17,7 @@ use crate::{
     parsable::{IntoParseResult, Parsable, ParseResult, StateStream, StreamLocation},
     printable::{self, Printable},
     result::Result,
-    r#type::{TypeId, TypeParserFn},
+    r#type::{TypeDeserializeFn, TypeId, TypeParserFn},
     utils::table::HMap,
 };
 
@@ -97,6 +97,10 @@ pub struct Dialect {
     pub(crate) types: HMap<TypeId, TypeParserFn>,
     /// Attributes that are part of this dialect.
     pub(crate) attributes: HMap<AttrId, AttrParserFn>,
+    /// [Self::types] deserializers.
+    pub(crate) type_deserializers: HMap<TypeId, TypeDeserializeFn>,
+    /// [Self::attributes] deserializers.
+    pub(crate) attr_deserializers: HMap<AttrId, AttrDeserializeFn>,
 }
 
 impl Printable for Dialect {
@@ -118,6 +122,8 @@ impl Dialect {
             ops: HMap::default(),
             types: HMap::default(),
             attributes: HMap::default(),
+            type_deserializers: HMap::default(),
+            attr_deserializers: HMap::default(),
         }
     }
 
@@ -150,15 +156,27 @@ impl Dialect {
     }
 
     /// Add a [Type](crate::type::Type) to this dialect.
-    pub(crate) fn add_type(&mut self, ty: TypeId, ty_parser: TypeParserFn) {
+    pub(crate) fn add_type(
+        &mut self,
+        ty: TypeId,
+        ty_parser: TypeParserFn,
+        ty_deserializer: TypeDeserializeFn,
+    ) {
         assert!(ty.dialect == self.name);
-        self.types.insert(ty, ty_parser);
+        self.types.insert(ty.clone(), ty_parser);
+        self.type_deserializers.insert(ty, ty_deserializer);
     }
 
     /// Add an [Attribute](crate::attribute::Attribute) to this dialect.
-    pub(crate) fn add_attr(&mut self, attr: AttrId, attr_parser: AttrParserFn) {
+    pub(crate) fn add_attr(
+        &mut self,
+        attr: AttrId,
+        attr_parser: AttrParserFn,
+        attr_deserializer: AttrDeserializeFn,
+    ) {
         assert!(attr.dialect == self.name);
-        self.attributes.insert(attr, attr_parser);
+        self.attributes.insert(attr.clone(), attr_parser);
+        self.attr_deserializers.insert(attr, attr_deserializer);
     }
 
     /// This Dialect's name.

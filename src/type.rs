@@ -46,6 +46,7 @@ use crate::{
     dialect::{Dialect, DialectName},
     identifier::Identifier,
     impl_printable_for_display, input_err,
+    irbuild::serde::{Deserialize, Deserializer, Serialize},
     irfmt::parsers::{spaced, spanned},
     parsable::{
         IntoParseResult, Parsable, ParseEvent, ParseResult, Span, StateStream, StreamLocation,
@@ -69,7 +70,7 @@ use core::{
     marker::PhantomData,
 };
 use downcast_rs::{Downcast, impl_downcast};
-use pliron_derive::format;
+use pliron_derive::{Deserialize, Serialize, format};
 use thiserror::Error;
 
 /// Basic functionality that every type in the IR must implement.
@@ -81,7 +82,7 @@ use thiserror::Error;
 /// ```rust
 ///     # use pliron::derive::pliron_type;
 ///     #[pliron_type(
-///         name = "test.intty",
+///         name = "test.intty", serde = "text",
 ///         format,
 ///         verifier = "succ"
 ///     )]
@@ -100,7 +101,7 @@ use thiserror::Error;
 ///   1. It manually implements Hash, ignoring these mutable fields.
 ///   2. A proper distinguisher content (such as a string), that is part
 ///      of the hash, is used so that uniquing still works.
-pub trait Type: Printable + Verify + Downcast + Sync + Send + Debug {
+pub trait Type: Printable + Serialize + Verify + Downcast + Sync + Send + Debug {
     /// Compute and get the hash for this instance of Self.
     /// Hash collisions can be a possibility.
     fn hash_type(&self) -> TypeValueHash;
@@ -150,14 +151,16 @@ pub trait Type: Printable + Verify + Downcast + Sync + Send + Debug {
     /// Register this Type's [TypeId] in the dialect it belongs to.
     fn register(ctx: &mut Context)
     where
-        Self: Sized + Parsable<Arg = (), Parsed = TypedHandle<Self>>,
+        Self: Sized + Parsable<Arg = (), Parsed = TypedHandle<Self>> + Deserialize,
     {
         let ptr_parser: TypeParserFn = |parsable_state, &()| {
             Self::parse(parsable_state, ())
                 .map(|(typtr, r)| -> (TypeHandle, _) { (typtr.to_handle(), r) })
         };
+        let deserializer: TypeDeserializeFn =
+            |ctx, r| Self::deserialize(ctx, r).map(|ty| ty.to_handle());
         let typeid = Self::get_type_id_static();
-        Dialect::register(ctx, &typeid.dialect.clone()).add_type(typeid, ptr_parser);
+        Dialect::register(ctx, &typeid.dialect.clone()).add_type(typeid, ptr_parser, deserializer);
     }
 }
 impl_downcast!(Type);
@@ -166,6 +169,11 @@ impl_downcast!(Type);
 /// The [Type]'s [Dialect] maps a [TypeId] to such a parser.
 pub(crate) type TypeParserFn =
     for<'a> fn(&mut StateStream<'a>, &'a ()) -> ParseResult<'a, TypeHandle>;
+
+/// A storable function pointer to deserialize a specific [Type].
+/// The [Type]'s [Dialect] maps a [TypeId] to such a deserializer.
+pub(crate) type TypeDeserializeFn =
+    for<'t, 'a> fn(&mut Context, &mut Deserializer<'t, 'a>) -> Result<TypeHandle>;
 
 /// Trait for IR entities that have a direct type.
 pub trait Typed {
@@ -873,7 +881,7 @@ pub static TYPE_INTERFACE_VERIFIERS_MAP: LazyLock<
 
 /// A convenient struct to hold a type signature.
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[format("`(` vec($arguments, CharSpace(`,`)) `)` ` -> ` `(`vec($results, CharSpace(`,`)) `)`")]
 pub struct TypeSig {
     pub arguments: Vec<TypeHandle>,

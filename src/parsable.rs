@@ -15,19 +15,23 @@ use crate::{
         ops::ForwardRefOp,
     },
     combine::{
-        Parser, Positioned, StreamOnce, choice,
+        Parser, Positioned, StreamOnce, between, choice,
         easy::{self, Errors, ParseError},
         error::{StdParseResult2, Tracked},
+        parser::char::spaces,
         stream::{
             self, IteratorStream, buffered,
             position::{self, SourcePosition},
             state::Stream,
         },
+        token,
     },
     context::{Context, Ptr},
     identifier::Identifier,
     input_err, input_error,
-    irfmt::parsers::{hex_int_parser, int_parser, literal, quoted_string_parser},
+    irfmt::parsers::{
+        delimited_list_parser, hex_int_parser, int_parser, literal, quoted_string_parser,
+    },
     location::{Location, Source},
     op::{Op, op_impls},
     operation::Operation,
@@ -915,3 +919,110 @@ impl Parsable for *mut () {
             .into()
     }
 }
+
+/// Parses `[a, b, c]`.
+impl<T: Parsable> Parsable for Vec<T> {
+    type Arg = T::Arg;
+    type Parsed = Vec<T::Parsed>;
+
+    fn parse<'a>(
+        state_stream: &mut StateStream<'a>,
+        arg: Self::Arg,
+    ) -> ParseResult<'a, Self::Parsed> {
+        let elem_parser = combine::parser(move |s: &mut StateStream<'a>| T::parse(s, arg.clone()));
+        delimited_list_parser('[', ']', ',', elem_parser)
+            .parse_stream(state_stream)
+            .into()
+    }
+}
+
+/// Array parser length error.
+#[derive(Error, Debug)]
+#[error("Array must have {expected} elements, but has {found}")]
+pub struct ArrayLengthErr {
+    pub expected: usize,
+    pub found: usize,
+}
+
+/// Parses `[a, b, c]`, with exactly `N` elements.
+impl<T: Parsable, const N: usize> Parsable for [T; N] {
+    type Arg = T::Arg;
+    type Parsed = [T::Parsed; N];
+
+    fn parse<'a>(
+        state_stream: &mut StateStream<'a>,
+        arg: Self::Arg,
+    ) -> ParseResult<'a, Self::Parsed> {
+        let loc = state_stream.loc();
+        let (elems, commit) = Vec::<T>::parse(state_stream, arg)?;
+        let found = elems.len();
+        match <[T::Parsed; N]>::try_from(elems) {
+            Ok(array) => Ok((array, commit)),
+            Err(_) => input_err!(loc, ArrayLengthErr { expected: N, found })?,
+        }
+    }
+}
+
+/// Parses `none` or `some(x)`.
+impl<T: Parsable> Parsable for Option<T> {
+    type Arg = T::Arg;
+    type Parsed = Option<T::Parsed>;
+
+    fn parse<'a>(
+        state_stream: &mut StateStream<'a>,
+        arg: Self::Arg,
+    ) -> ParseResult<'a, Self::Parsed> {
+        let elem_parser = combine::parser(move |s: &mut StateStream<'a>| T::parse(s, arg.clone()));
+        choice((
+            literal("none").map(|_| None),
+            literal("some")
+                .skip(spaces())
+                .with(between(
+                    token('(').skip(spaces()),
+                    spaces().with(token(')')),
+                    elem_parser,
+                ))
+                .map(Some),
+        ))
+        .parse_stream(state_stream)
+        .into()
+    }
+}
+
+/// Implement [Parsable] for tuples: parses `(a, b, ...)`.
+macro_rules! impl_parsable_for_tuple {
+    ($first:ident $(, $rest:ident)*) => {
+        impl<$first: Parsable<Arg = ()> $(, $rest: Parsable<Arg = ()>)*> Parsable
+            for ($first, $($rest,)*)
+        {
+            type Arg = ();
+            type Parsed = ($first::Parsed, $($rest::Parsed,)*);
+
+            fn parse<'a>(
+                state_stream: &mut StateStream<'a>,
+                _arg: Self::Arg,
+            ) -> ParseResult<'a, Self::Parsed> {
+                between(
+                    token('(').skip(spaces()),
+                    token(')'),
+                    (
+                        combine::parser(|s: &mut StateStream<'a>| $first::parse(s, ()))
+                            .skip(spaces()),
+                        $(
+                            token(',').skip(spaces()).with(
+                                combine::parser(|s: &mut StateStream<'a>| $rest::parse(s, ()))
+                                    .skip(spaces()),
+                            ),
+                        )*
+                    ),
+                )
+                .parse_stream(state_stream)
+                .into()
+            }
+        }
+    };
+}
+
+impl_parsable_for_tuple!(A, B);
+impl_parsable_for_tuple!(A, B, C);
+impl_parsable_for_tuple!(A, B, C, D);

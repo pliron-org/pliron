@@ -29,11 +29,13 @@ use crate::interfaces;
 ///
 /// It is either the field's own name, or a synthesized `field_0`, `field_1`, ...
 /// for tuple fields.
-struct FieldInfo {
-    binding: Ident,
+pub(crate) struct FieldInfo {
+    pub(crate) binding: Ident,
+    /// The field's type.
+    pub(crate) ty: syn::Type,
 }
 
-fn field_infos(fields: &Fields) -> Vec<FieldInfo> {
+pub(crate) fn field_infos(fields: &Fields) -> Vec<FieldInfo> {
     match fields {
         Fields::Named(fields) => fields
             .named
@@ -43,14 +45,16 @@ fn field_infos(fields: &Fields) -> Vec<FieldInfo> {
                     .ident
                     .clone()
                     .expect("named field must have an identifier"),
+                ty: field.ty.clone(),
             })
             .collect(),
         Fields::Unnamed(fields) => fields
             .unnamed
             .iter()
             .enumerate()
-            .map(|(i, _field)| FieldInfo {
+            .map(|(i, field)| FieldInfo {
                 binding: format_ident!("field_{}", i),
+                ty: field.ty.clone(),
             })
             .collect(),
         Fields::Unit => Vec::new(),
@@ -59,7 +63,7 @@ fn field_infos(fields: &Fields) -> Vec<FieldInfo> {
 
 /// A pattern that destructures a value of the given `fields` shape, binding
 /// each field to its [FieldInfo::binding]. Empty for [Fields::Unit].
-fn destructure_pattern(fields: &Fields, infos: &[FieldInfo]) -> TokenStream {
+pub(crate) fn destructure_pattern(fields: &Fields, infos: &[FieldInfo]) -> TokenStream {
     let bindings = infos.iter().map(|info| &info.binding);
     match fields {
         Fields::Named(_) => quote! { { #(#bindings),* } },
@@ -70,7 +74,7 @@ fn destructure_pattern(fields: &Fields, infos: &[FieldInfo]) -> TokenStream {
 
 /// The shape (named / tuple / unit) that constructs a value from per-field
 /// expressions produced by `value_for`. Mirrors [destructure_pattern]'s shape.
-fn construct_expr(
+pub(crate) fn construct_expr(
     fields: &Fields,
     infos: &[FieldInfo],
     value_for: impl Fn(&FieldInfo) -> TokenStream,
@@ -93,7 +97,7 @@ fn construct_expr(
 }
 
 /// Reject unions.
-fn check_no_union(input: &DeriveInput) -> syn::Result<()> {
+pub(crate) fn check_no_union(input: &DeriveInput) -> syn::Result<()> {
     match &input.data {
         Data::Struct(_) | Data::Enum(_) => Ok(()),
         Data::Union(_) => Err(syn::Error::new_spanned(

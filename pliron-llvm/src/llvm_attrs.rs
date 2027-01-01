@@ -43,7 +43,7 @@ pub enum LlvmAttrValue {
 /// `LLVM_ATTRIBUTE_FUNCTION_INDEX` or `LLVM_ATTRIBUTE_RETURN_INDEX`.
 ///
 /// Printed as `["nounwind", "alignstack" = 16, "target-cpu" = "x86-64"]`.
-#[pliron_attr(name = "llvm.attributes", verifier = "succ")]
+#[pliron_attr(name = "llvm.attributes", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Debug, Hash, Default)]
 pub struct LlvmAttributesAttr(Vec<(String, LlvmAttrValue)>);
 

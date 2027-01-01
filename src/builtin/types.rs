@@ -10,9 +10,12 @@ use crate::{
         parser::char::{spaces, string},
     },
     context::Context,
+    input_err_noloc,
+    irbuild::serde::{Deserialize, DeserializeErr, Deserializer, Serialize, Serializer},
     irfmt::parsers::int_parser,
     parsable::{Parsable, ParseResult, StateStream},
     printable::{self, Printable},
+    result::Result,
     r#type::{Type, TypeHandle, TypeSig, TypedHandle},
     utils::apfloat::{self, GetSemantics, Semantics},
 };
@@ -71,6 +74,41 @@ impl IntegerType {
     }
 }
 
+impl Serialize for IntegerType {
+    fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
+        // 1. The width
+        self.width.serialize(ctx, w)?;
+        // 2. A tag for signedness
+        let tag: u64 = match self.signedness {
+            Signedness::Signed => 0,
+            Signedness::Unsigned => 1,
+            Signedness::Signless => 2,
+        };
+        w.append_u64(tag);
+        Ok(())
+    }
+}
+
+impl Deserialize for IntegerType {
+    fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<TypedHandle<Self>> {
+        // 1. The width
+        let width = u32::deserialize(ctx, r)?;
+        // 2. A tag for signedness
+        let signedness = match r.read_u64()? {
+            0 => Signedness::Signed,
+            1 => Signedness::Unsigned,
+            2 => Signedness::Signless,
+            tag => {
+                return input_err_noloc!(DeserializeErr::InvalidTag {
+                    what: "Signedness",
+                    tag
+                });
+            }
+        };
+        Ok(IntegerType::get(ctx, width, signedness))
+    }
+}
+
 impl Parsable for IntegerType {
     type Arg = ();
     type Parsed = TypedHandle<Self>;
@@ -117,7 +155,12 @@ impl Printable for IntegerType {
 ///
 /// See MLIR's [FunctionType](https://mlir.llvm.org/docs/Dialects/Builtin/#functiontype).
 ///
-#[pliron_type(name = "builtin.function", format = "`<` $0 `>`", verifier = "succ")]
+#[pliron_type(
+    name = "builtin.function",
+    serde = "fields",
+    format = "`<` $0 `>`",
+    verifier = "succ"
+)]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct FunctionType(TypeSig);
 
@@ -152,11 +195,23 @@ impl FunctionTypeInterface for FunctionType {
     }
 }
 
-#[pliron_type(name = "builtin.unit", format, generate_get = true, verifier = "succ")]
+#[pliron_type(
+    name = "builtin.unit",
+    serde = "fields",
+    format,
+    generate_get = true,
+    verifier = "succ"
+)]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct UnitType;
 
-#[pliron_type(name = "builtin.fp32", format, generate_get = true, verifier = "succ")]
+#[pliron_type(
+    name = "builtin.fp32",
+    serde = "fields",
+    format,
+    generate_get = true,
+    verifier = "succ"
+)]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct FP32Type;
 #[type_interface_impl]
@@ -166,7 +221,13 @@ impl FloatTypeInterface for FP32Type {
     }
 }
 
-#[pliron_type(name = "builtin.fp64", format, generate_get = true, verifier = "succ")]
+#[pliron_type(
+    name = "builtin.fp64",
+    serde = "fields",
+    format,
+    generate_get = true,
+    verifier = "succ"
+)]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct FP64Type;
 #[type_interface_impl]
@@ -176,7 +237,13 @@ impl FloatTypeInterface for FP64Type {
     }
 }
 
-#[pliron_type(name = "builtin.fp16", format, generate_get = true, verifier = "succ")]
+#[pliron_type(
+    name = "builtin.fp16",
+    serde = "fields",
+    format,
+    generate_get = true,
+    verifier = "succ"
+)]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct FP16Type;
 #[type_interface_impl]
@@ -186,7 +253,13 @@ impl FloatTypeInterface for FP16Type {
     }
 }
 
-#[pliron_type(name = "builtin.bf16", format, generate_get = true, verifier = "succ")]
+#[pliron_type(
+    name = "builtin.bf16",
+    serde = "fields",
+    format,
+    generate_get = true,
+    verifier = "succ"
+)]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct BF16Type;
 #[type_interface_impl]

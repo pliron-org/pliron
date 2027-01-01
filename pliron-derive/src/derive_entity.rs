@@ -103,6 +103,16 @@ struct EntityConfig {
     results: Option<Vec<ResultSpec>>,
     verifier: Option<LitStr>,
     generate_get: Option<bool>,
+    serde: Option<SerdeSpec>,
+}
+
+/// Binary (de)serialization spec for types and attributes.
+#[derive(Clone, Copy)]
+enum SerdeSpec {
+    /// Implement `Serialize` and `Deserialize` with their default (text based) methods.
+    Text,
+    /// Derive `Serialize` and `Deserialize` from the fields.
+    Fields,
 }
 
 impl Parse for EntityConfig {
@@ -174,6 +184,22 @@ impl Parse for EntityConfig {
                             let value: syn::LitBool = input.parse()?;
                             config.generate_get = Some(value.value);
                         }
+                        "serde" => {
+                            let serde: LitStr = input.parse()?;
+                            config.serde = Some(match serde.value().as_str() {
+                                "text" => SerdeSpec::Text,
+                                "fields" => SerdeSpec::Fields,
+                                _ => {
+                                    return Err(syn::Error::new(
+                                        serde.span(),
+                                        format!(
+                                            "Unknown serde value: '{}'. Only 'text' and 'fields' are supported",
+                                            serde.value()
+                                        ),
+                                    ));
+                                }
+                            });
+                        }
                         _ => {
                             return Err(syn::Error::new(
                                 key.span(),
@@ -224,6 +250,21 @@ fn add_verifier_impl(
     }
 }
 
+/// Add (de)serialization impls or derives to `item` as per `serde_spec`.
+fn add_serde(serde_spec: Option<SerdeSpec>, item: TokenStream) -> TokenStream {
+    match serde_spec {
+        None => item,
+        Some(SerdeSpec::Fields) => quote! {
+            #[derive(::pliron::derive::Serialize, ::pliron::derive::Deserialize)]
+            #item
+        },
+        Some(SerdeSpec::Text) => quote! {
+            #[::pliron::derive::serde_text]
+            #item
+        },
+    }
+}
+
 /// Generate the expanded tokens for a pliron type definition
 pub(crate) fn pliron_type(
     args: impl Into<TokenStream>,
@@ -264,7 +305,7 @@ pub(crate) fn pliron_type(
         ));
     }
 
-    let mut expanded = quote! { #input_tokens };
+    let mut expanded = add_serde(config.serde, input_tokens);
 
     // Add derive_type_get if requested
     if let Some(true) = config.generate_get {
@@ -353,7 +394,7 @@ pub(crate) fn pliron_attr(
         ));
     }
 
-    let mut expanded = quote! { #input_tokens };
+    let mut expanded = add_serde(config.serde, input_tokens);
 
     // Add format_attribute attribute
     match &config.format {
@@ -395,6 +436,14 @@ pub(crate) fn pliron_op(
     let input = input.into();
     let config = syn::parse2::<EntityConfig>(args)?;
     let input_tokens = input.clone();
+
+    // Validate that serde is not specified for operations
+    if config.serde.is_some() {
+        return Err(syn::Error::new(
+            proc_macro2::Span::call_site(),
+            "serde is not supported for operations",
+        ));
+    }
 
     // Validate that generate_get is not specified for operations
     if config.generate_get.is_some() {
@@ -640,7 +689,8 @@ mod tests {
         let args = quote! {
             name = "test.string_attr",
             format = "`attr` `(` $value `)`",
-            verifier = "succ"
+            verifier = "succ",
+            serde = "text"
         };
         let input = quote! {
             #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -656,6 +706,7 @@ mod tests {
             #[::pliron::derive::verify_succ]
             #[::pliron::derive::def_attribute("test.string_attr")]
             #[::pliron::derive::format_attribute("`attr` `(` $value `)`")]
+            #[::pliron::derive::serde_text]
             #[derive(Debug, Clone, PartialEq, Eq, Hash)]
             struct StringAttr {
                 value: String,
@@ -898,7 +949,8 @@ mod tests {
             name = "test.full_type",
             format = "`full` `<` $field `>`",
             verifier = "succ",
-            generate_get = true
+            generate_get = true,
+            serde = "fields"
         };
         let input = quote! {
             #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -915,6 +967,7 @@ mod tests {
             #[::pliron::derive::def_type("test.full_type")]
             #[::pliron::derive::format_type("`full` `<` $field `>`")]
             #[::pliron::derive::derive_type_get]
+            #[derive(::pliron::derive::Serialize, ::pliron::derive::Deserialize)]
             #[derive(Debug, Clone, PartialEq, Eq, Hash)]
             struct FullType {
                 field: u32,

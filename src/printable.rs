@@ -3,7 +3,7 @@
 
 //! IR objects that are to be printed must implement [Printable].
 
-use alloc::{boxed::Box, rc::Rc, string::String};
+use alloc::{boxed::Box, rc::Rc, string::String, vec::Vec};
 use core::{
     any::Any,
     cell::{Ref, RefCell, RefMut},
@@ -304,6 +304,66 @@ impl<T: Printable + ?Sized> Printable for &T {
         (*self).fmt(ctx, state, f)
     }
 }
+
+/// Prints `[a, b, c]`.
+impl<T: Printable> Printable for Vec<T> {
+    fn fmt(&self, ctx: &Context, state: &State, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[")?;
+        fmt_iter(self.iter(), ctx, state, ListSeparator::CharSpace(','), f)?;
+        write!(f, "]")
+    }
+}
+
+/// Prints `[a, b, c]`.
+impl<T: Printable, const N: usize> Printable for [T; N] {
+    fn fmt(&self, ctx: &Context, state: &State, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[")?;
+        fmt_iter(self.iter(), ctx, state, ListSeparator::CharSpace(','), f)?;
+        write!(f, "]")
+    }
+}
+
+/// Prints `none` or `some(x)`.
+impl<T: Printable> Printable for Option<T> {
+    fn fmt(&self, ctx: &Context, state: &State, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            None => write!(f, "none"),
+            Some(v) => {
+                write!(f, "some(")?;
+                v.fmt(ctx, state, f)?;
+                write!(f, ")")
+            }
+        }
+    }
+}
+
+/// Implement [Printable] for tuples: prints `(a, b, ...)`.
+macro_rules! impl_printable_for_tuple {
+    ($first:ident $(, $rest:ident)*) => {
+        impl<$first: Printable $(, $rest: Printable)*> Printable for ($first, $($rest,)*) {
+            #[allow(non_snake_case)]
+            fn fmt(
+                &self,
+                ctx: &Context,
+                state: &State,
+                f: &mut fmt::Formatter<'_>,
+            ) -> fmt::Result {
+                let ($first, $($rest,)*) = self;
+                write!(f, "(")?;
+                $first.fmt(ctx, state, f)?;
+                $(
+                    write!(f, ", ")?;
+                    $rest.fmt(ctx, state, f)?;
+                )*
+                write!(f, ")")
+            }
+        }
+    };
+}
+
+impl_printable_for_tuple!(A, B);
+impl_printable_for_tuple!(A, B, C);
+impl_printable_for_tuple!(A, B, C, D);
 
 #[derive(Clone, Copy)]
 /// When printing lists, how must they be separated

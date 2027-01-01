@@ -147,7 +147,12 @@ impl StoreOp {
 
 // ANCHOR: binop_kind_attr
 /// Encodes which AST binary operator a `kaleidoscope.binop` represents.
-#[pliron_attr(name = "kaleidoscope.binop_kind", format, verifier = "succ")]
+#[pliron_attr(
+    name = "kaleidoscope.binop_kind",
+    serde = "text",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub enum BinOpKind {
     Add,

@@ -27,7 +27,12 @@
 //! struct TypeOrAttr {
 //!     kind: u8,               // 0: type, 1: attribute
 //!     length: varint,
-//!     bytes: [u8; length],    // serialized type or attribute
+//!     bytes: [u8; length],    // TypeOrAttrContents
+//! }
+//! struct TypeOrAttrContents {
+//!     dialect: varint,        // index into strings
+//!     name: varint,           // index into strings
+//!     contents: [u8],         // serialized type or attribute
 //! }
 //! ```
 //!
@@ -40,15 +45,16 @@ use alloc::{
 use thiserror::Error;
 
 use crate::{
-    attribute::AttrObj,
+    attribute::{AttrId, AttrName, AttrObj, AttributeDict},
     context::{Context, Ptr},
+    dialect::DialectName,
     identifier::Identifier,
-    input_err_noloc,
+    input_err_noloc, input_error_noloc,
     operation::Operation,
     parsable::{Parsable, parse_from_str},
     printable::Printable,
     result::Result,
-    r#type::TypeHandle,
+    r#type::{Type, TypeHandle, TypeId, TypeName, TypedHandle},
     utils::{table::HMap, vec_exns::VecExtns},
 };
 
@@ -82,6 +88,14 @@ pub enum DeserializeErr {
     TrailingBytes(usize),
     #[error("Serialized input must end after its operation")]
     TrailingInput,
+    #[error("Type {0} is not registered in its dialect")]
+    UnregisteredType(String),
+    #[error("Attribute {0} is not registered in its dialect")]
+    UnregisteredAttr(String),
+    #[error("Integer {value} must fit in {ty}")]
+    IntegerOutOfRange { value: i128, ty: &'static str },
+    #[error("Tag {tag} is not valid for {what}")]
+    InvalidTag { what: &'static str, tag: u64 },
 }
 
 /// IR serialization: types and attributes table and all ops.
@@ -233,8 +247,11 @@ impl Tables {
         let idx = self.reserve_type_or_attr(TypeOrAttrKind::Type);
         self.type_index.insert(ty, idx);
         self.encode_entry(idx, |w| {
-            w.append_inplace_string(&ty.disp(ctx).to_string());
-            Ok(())
+            let ty_ref = ty.deref(ctx);
+            let type_id = ty_ref.get_type_id();
+            w.append_string(Identifier::from(type_id.dialect).as_ref());
+            w.append_string(Identifier::from(type_id.name).as_ref());
+            Serialize::serialize(&*ty_ref, ctx, w)
         })?;
         Ok(idx)
     }
@@ -250,8 +267,10 @@ impl Tables {
         let idx = self.reserve_type_or_attr(TypeOrAttrKind::Attr);
         self.attr_index.insert(attr.clone(), idx);
         self.encode_entry(idx, |w| {
-            w.append_inplace_string(&attr.disp(ctx).to_string());
-            Ok(())
+            let attr_id = attr.get_attr_id();
+            w.append_string(Identifier::from(attr_id.dialect).as_ref());
+            w.append_string(Identifier::from(attr_id.name).as_ref());
+            Serialize::serialize(&**attr, ctx, w)
         })?;
         Ok(idx)
     }
@@ -523,13 +542,42 @@ impl<'a> DecodedTables<'a> {
             bytes: ByteReader::new(bytes),
             idx,
         };
-        let text = r.read_inplace_string()?;
+        let dialect = DialectName::try_new(r.read_string()?)?;
+        let name = r.read_string()?;
         let decoded = match kind {
             TypeOrAttrKind::Type => {
-                parse_from_str(TypeHandle::parser(()), ctx, text).map(TypeOrAttr::Type)?
+                let type_id = TypeId {
+                    dialect,
+                    name: TypeName::try_new(name)?,
+                };
+                let Some(deserializer) = ctx
+                    .dialects
+                    .get(&type_id.dialect)
+                    .and_then(|dialect| dialect.type_deserializers.get(&type_id))
+                    .copied()
+                else {
+                    return input_err_noloc!(DeserializeErr::UnregisteredType(
+                        type_id.disp(ctx).to_string()
+                    ));
+                };
+                TypeOrAttr::Type(deserializer(ctx, &mut r)?)
             }
             TypeOrAttrKind::Attr => {
-                parse_from_str(AttrObj::parser(()), ctx, text).map(TypeOrAttr::Attr)?
+                let attr_id = AttrId {
+                    dialect,
+                    name: AttrName::try_new(name)?,
+                };
+                let Some(deserializer) = ctx
+                    .dialects
+                    .get(&attr_id.dialect)
+                    .and_then(|dialect| dialect.attr_deserializers.get(&attr_id))
+                    .copied()
+                else {
+                    return input_err_noloc!(DeserializeErr::UnregisteredAttr(
+                        attr_id.disp(ctx).to_string()
+                    ));
+                };
+                TypeOrAttr::Attr(deserializer(ctx, &mut r)?)
             }
         };
         if !r.bytes.at_buf_end() {
@@ -558,9 +606,8 @@ struct IRReader<'a> {
 
 #[cfg_attr(not(test), expect(dead_code, reason = "the op decoder is a stub"))]
 impl<'a> IRReader<'a> {
-    /// Decode `buf`'s types and attributes into `ctx`
-    /// and position the reader to begin deserializing the operations.
-    fn try_new(ctx: &mut Context, buf: &'a [u8]) -> Result<Self> {
+    /// Read `buf`'s tables and position the reader to begin deserializing the operations.
+    fn try_new(buf: &'a [u8]) -> Result<Self> {
         let mut reader = ByteReader::new(buf);
 
         let count = reader.read_u64()?;
@@ -584,20 +631,11 @@ impl<'a> IRReader<'a> {
             });
         }
 
-        let mut tables = DecodedTables {
-            strings,
-            types_and_attrs,
-        };
-        for idx in 0..tables.types_and_attrs.len() {
-            if matches!(
-                tables.types_and_attrs[idx].state,
-                TypeOrAttrState::NotDecoded
-            ) {
-                tables.decode_type_or_attr(ctx, idx)?;
-            }
-        }
         Ok(IRReader {
-            tables,
+            tables: DecodedTables {
+                strings,
+                types_and_attrs,
+            },
             ops: reader,
         })
     }
@@ -739,6 +777,9 @@ impl<'a> Deserializer<'_, 'a> {
 /// - Other [Printable] Rust types.
 ///
 /// The default implementation simply [prints](Printable::disp) text.
+/// Use [`#[serde_text]`](pliron::derive::serde_text) to implement the trait with this default.
+///
+/// Use [`#[derive(Serialize)]`](pliron::derive::Serialize) for field-wise serialization.
 pub trait Serialize: Printable {
     /// Write `self` to `w`.
     fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
@@ -752,6 +793,9 @@ pub trait Serialize: Printable {
 /// - Other [Parsable] Rust types.
 ///
 /// The default implementation simply [parses](Parsable::parse) text.
+/// Use [`#[serde_text]`](pliron::derive::serde_text) to implement the trait with this default.
+///
+/// Use [`#[derive(Deserialize)]`](pliron::derive::Deserialize) for field-wise deserialization.
 pub trait Deserialize: Parsable<Arg = ()> {
     /// Read a value from `r`.
     fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<Self::Parsed> {
@@ -769,7 +813,7 @@ pub fn serialize(ctx: &Context, op: Ptr<Operation>) -> Result<Vec<u8>> {
 
 /// Deserialize a [serialized](serialize) operation into `ctx`.
 pub fn deserialize(ctx: &mut Context, buf: &[u8]) -> Result<Ptr<Operation>> {
-    let mut r = IRReader::try_new(ctx, buf)?;
+    let mut r = IRReader::try_new(buf)?;
     let op = r.read_op(ctx)?;
     if !r.at_input_end() {
         return input_err_noloc!(DeserializeErr::TrailingInput);
@@ -853,24 +897,374 @@ impl Deserialize for AttrObj {
     }
 }
 
+impl Serialize for AttributeDict {
+    fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
+        // 1. The number of entries
+        w.append_u64(self.0.len() as u64);
+        // 2. Every (key, attribute) pair.
+        self.0.iter().try_for_each(|(key, attr)| {
+            // 2(a): key
+            key.serialize(ctx, w)?;
+            // 2(b): attribute
+            attr.serialize(ctx, w)
+        })
+    }
+}
+
+impl Deserialize for AttributeDict {
+    fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<Self> {
+        // 1. The number of entries
+        let len = r.read_u64()?;
+        // 2. Every (key, attribute) pair.
+        (0..len)
+            .map(|_| {
+                Ok((
+                    // 2(a): key
+                    Identifier::deserialize(ctx, r)?,
+                    // 2(b): attribute
+                    AttrObj::deserialize(ctx, r)?,
+                ))
+            })
+            .collect::<Result<_>>()
+            .map(AttributeDict)
+    }
+}
+
+impl<T: Type + Parsable<Arg = (), Parsed = TypedHandle<T>>> Serialize for TypedHandle<T> {
+    fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
+        w.append_type(ctx, self.to_handle())
+    }
+}
+
+impl<T: Type + Parsable<Arg = (), Parsed = TypedHandle<T>>> Deserialize for TypedHandle<T> {
+    fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<Self> {
+        let ty = r.read_type(ctx)?;
+        TypedHandle::from_handle(ty, ctx)
+    }
+}
+
+/// Implement [Serialize] and [Deserialize] for unsigned integers, as LEB128 varints.
+macro_rules! impl_serde_for_unsigned {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl Serialize for $ty {
+                fn serialize(&self, _ctx: &Context, w: &mut Serializer) -> Result<()> {
+                    w.append_u64(u64::from(*self));
+                    Ok(())
+                }
+            }
+
+            impl Deserialize for $ty {
+                fn deserialize(_ctx: &mut Context, r: &mut Deserializer) -> Result<Self> {
+                    let value = r.read_u64()?;
+                    <$ty>::try_from(value).map_err(|_| {
+                        input_error_noloc!(DeserializeErr::IntegerOutOfRange {
+                            value: i128::from(value),
+                            ty: ::core::stringify!($ty),
+                        })
+                    })
+                }
+            }
+        )*
+    };
+}
+
+/// Implement [Serialize] and [Deserialize] for signed integers, as zigzag encoded varints.
+macro_rules! impl_serde_for_signed {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl Serialize for $ty {
+                fn serialize(&self, _ctx: &Context, w: &mut Serializer) -> Result<()> {
+                    w.append_i64(i64::from(*self));
+                    Ok(())
+                }
+            }
+
+            impl Deserialize for $ty {
+                fn deserialize(_ctx: &mut Context, r: &mut Deserializer) -> Result<Self> {
+                    let value = r.read_i64()?;
+                    <$ty>::try_from(value).map_err(|_| {
+                        input_error_noloc!(DeserializeErr::IntegerOutOfRange {
+                            value: i128::from(value),
+                            ty: ::core::stringify!($ty),
+                        })
+                    })
+                }
+            }
+        )*
+    };
+}
+
+impl_serde_for_unsigned!(u8, u16, u32);
+impl_serde_for_signed!(i8, i16, i32);
+
+impl Serialize for usize {
+    fn serialize(&self, _ctx: &Context, w: &mut Serializer) -> Result<()> {
+        w.append_u64(*self as u64);
+        Ok(())
+    }
+}
+
+impl Deserialize for usize {
+    fn deserialize(_ctx: &mut Context, r: &mut Deserializer) -> Result<Self> {
+        let value = r.read_u64()?;
+        usize::try_from(value).map_err(|_| {
+            input_error_noloc!(DeserializeErr::IntegerOutOfRange {
+                value: i128::from(value),
+                ty: "usize",
+            })
+        })
+    }
+}
+
+impl Serialize for bool {
+    fn serialize(&self, _ctx: &Context, w: &mut Serializer) -> Result<()> {
+        w.append_u64(u64::from(*self));
+        Ok(())
+    }
+}
+
+impl Deserialize for bool {
+    fn deserialize(_ctx: &mut Context, r: &mut Deserializer) -> Result<Self> {
+        match r.read_u64()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            tag => input_err_noloc!(DeserializeErr::InvalidTag { what: "bool", tag }),
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for Vec<T> {
+    fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
+        // 1. Vector length
+        w.append_u64(self.len() as u64);
+        // 2. Every element
+        self.iter().try_for_each(|v| v.serialize(ctx, w))
+    }
+}
+
+impl<T: Deserialize> Deserialize for Vec<T> {
+    fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<Self::Parsed> {
+        // 1. Vector length
+        let len = r.read_u64()?;
+        // 2. Every element
+        (0..len).map(|_| T::deserialize(ctx, r)).collect()
+    }
+}
+
+impl<T: Serialize, const N: usize> Serialize for [T; N] {
+    fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
+        // Unlike `Vec`, the length is statically known.
+        // Just write all `N` elements.
+        self.iter().try_for_each(|v| v.serialize(ctx, w))
+    }
+}
+
+impl<T: Deserialize, const N: usize> Deserialize for [T; N] {
+    fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<Self::Parsed> {
+        // Read all `N` elements.
+        let elems = (0..N)
+            .map(|_| T::deserialize(ctx, r))
+            .collect::<Result<Vec<_>>>()?;
+        match elems.try_into() {
+            Ok(array) => Ok(array),
+            Err(_) => unreachable!("Exactly {N} elements must have been read"),
+        }
+    }
+}
+
+impl<T: Serialize> Serialize for Option<T> {
+    fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
+        match self {
+            None => {
+                // Tag 0
+                w.append_u64(0);
+                Ok(())
+            }
+            Some(v) => {
+                // Tag 1
+                w.append_u64(1);
+                // The value
+                v.serialize(ctx, w)
+            }
+        }
+    }
+}
+
+impl<T: Deserialize> Deserialize for Option<T> {
+    fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<Self::Parsed> {
+        match r.read_u64()? {
+            0 => Ok(None),                         // Tag 0 => `None`
+            1 => T::deserialize(ctx, r).map(Some), // Tag 1 => `Some`.
+            tag => input_err_noloc!(DeserializeErr::InvalidTag {
+                what: "Option",
+                tag
+            }),
+        }
+    }
+}
+
+/// Implement element-wise [Serialize] and [Deserialize] for tuples.
+macro_rules! impl_serde_for_tuple {
+    ($($elem:ident),+) => {
+        impl<$($elem: Serialize),+> Serialize for ($($elem,)+) {
+            #[allow(non_snake_case)]
+            fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
+                let ($($elem,)+) = self;
+                $($elem.serialize(ctx, w)?;)+
+                Ok(())
+            }
+        }
+
+        impl<$($elem: Deserialize),+> Deserialize for ($($elem,)+) {
+            fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<Self::Parsed> {
+                Ok(($($elem::deserialize(ctx, r)?,)+))
+            }
+        }
+    };
+}
+
+impl_serde_for_tuple!(A, B);
+impl_serde_for_tuple!(A, B, C);
+impl_serde_for_tuple!(A, B, C, D);
+
+/// Convert a [deserialized](Deserialize) value of `T` into `Self`.
+///
+/// Primarily used by [`#[derive(Deserialize)]`](pliron::derive::Deserialize).
+pub trait FromDeserialized<T> {
+    /// Convert `value` into `Self`.
+    fn from_deserialized(ctx: &mut Context, value: T) -> Self;
+}
+
+impl<T> FromDeserialized<T> for T {
+    fn from_deserialized(_ctx: &mut Context, value: T) -> Self {
+        value
+    }
+}
+
+impl<T: Type> FromDeserialized<T> for TypedHandle<T> {
+    fn from_deserialized(ctx: &mut Context, value: T) -> Self {
+        T::instantiate(value, ctx)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::{boxed::Box, vec};
+    use expect_test::expect;
 
     use super::*;
-    use crate::builtin::{
-        attributes::{StringAttr, TypeAttr},
-        types::{IntegerType, Signedness},
+    use core::num::NonZero;
+
+    use crate::{
+        builtin::{
+            attributes::{
+                DictAttr, FPDoubleAttr, IntegerAttr, OperandSegmentSizesAttr, StringAttr, TypeAttr,
+                VecAttr,
+            },
+            types::{FunctionType, IntegerType, Signedness},
+        },
+        derive::{Deserialize, Serialize},
+        parsable::{ParseResult, StateStream},
+        printable,
+        utils::apint::APInt,
     };
 
-    /// Serialize, deserialize and compare simple values, types and attributes.
+    /// For testing deserialization of a type `T` where `T::Parsed` ([Kelvin]) is not `T`.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Celsius(u32);
+
+    /// The [Parsed](Parsable::Parsed) type of [Celsius].
+    struct Kelvin(u32);
+
+    impl Printable for Celsius {
+        fn fmt(
+            &self,
+            ctx: &Context,
+            state: &printable::State,
+            f: &mut core::fmt::Formatter<'_>,
+        ) -> core::fmt::Result {
+            self.0.fmt(ctx, state, f)
+        }
+    }
+
+    impl Parsable for Celsius {
+        type Arg = ();
+        type Parsed = Kelvin;
+
+        fn parse<'a>(state_stream: &mut StateStream<'a>, _arg: ()) -> ParseResult<'a, Kelvin> {
+            u32::parse(state_stream, ()).map(|(c, commit)| (Kelvin(c + 273), commit))
+        }
+    }
+
+    impl FromDeserialized<Celsius> for Kelvin {
+        fn from_deserialized(_ctx: &mut Context, value: Celsius) -> Self {
+            Kelvin(value.0 + 273)
+        }
+    }
+
+    impl FromDeserialized<Kelvin> for Celsius {
+        fn from_deserialized(_ctx: &mut Context, value: Kelvin) -> Self {
+            Celsius(value.0 - 273)
+        }
+    }
+
+    /// For testing deserialization of a field `f: F` where `F::Parsed` is not `F`.
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Reading {
+        temperature: Celsius,
+    }
+
+    impl Printable for Reading {
+        fn fmt(
+            &self,
+            ctx: &Context,
+            state: &printable::State,
+            f: &mut core::fmt::Formatter<'_>,
+        ) -> core::fmt::Result {
+            self.temperature.fmt(ctx, state, f)
+        }
+    }
+
+    impl Parsable for Reading {
+        type Arg = ();
+        type Parsed = Self;
+
+        fn parse<'a>(state_stream: &mut StateStream<'a>, _arg: ()) -> ParseResult<'a, Self> {
+            Celsius::parse(state_stream, ()).map(|(k, commit)| {
+                let temperature = Celsius(k.0 - 273);
+                (Reading { temperature }, commit)
+            })
+        }
+    }
+
+    /// Test (de)serialization of simple values, types and attributes.
     #[test]
-    fn test_types_attrs_simples() {
+    fn test_tables() {
         let src_ctx = Context::new();
         let i32_ty: TypeHandle = IntegerType::get(&src_ctx, 32, Signedness::Signed).into();
         let i64_ty: TypeHandle = IntegerType::get(&src_ctx, 64, Signedness::Signless).into();
+        let fn_ty: TypeHandle = FunctionType::get(&src_ctx, vec![i32_ty], vec![i64_ty]).into();
         let ty_attr: AttrObj = Box::new(TypeAttr::new(i32_ty));
         let str_attr: AttrObj = Box::new(StringAttr::new("hello".to_string()));
+        let vec_attr: AttrObj = Box::new(VecAttr::new(vec![ty_attr.clone(), str_attr.clone()]));
+        let sizes_attr: AttrObj = Box::new(OperandSegmentSizesAttr(vec![1, 2]));
+        let int_attrs = |ctx: &Context| -> [AttrObj; 3] {
+            let i32_ty = IntegerType::get(ctx, 32, Signedness::Signed);
+            let i64_ty = IntegerType::get(ctx, 64, Signedness::Signless);
+            let bw = |w| NonZero::new(w).unwrap();
+            [
+                Box::new(IntegerAttr::new(i64_ty, APInt::from_i64(-1, bw(64)))),
+                Box::new(IntegerAttr::new(i32_ty, APInt::from_u32(0, bw(32)))),
+                Box::new(IntegerAttr::new(i32_ty, APInt::from_u32(300, bw(32)))),
+            ]
+        };
+        let [neg_attr, zero_attr, int_attr] = int_attrs(&src_ctx);
+        let dict_attr: AttrObj = Box::new(DictAttr::new(vec![
+            (Identifier::try_from("k").unwrap(), int_attr),
+            (Identifier::try_from("s").unwrap(), str_attr.clone()),
+        ]));
+        let fp_attr: AttrObj = Box::new(FPDoubleAttr::from(1.5));
 
         // Serialize test values.
         let mut s = IRWriter::new();
@@ -878,52 +1272,108 @@ mod tests {
         s.append_i64(i64::MIN);
         s.append_i64(-1);
         s.append_bytes(&[1, 2, 3]);
-        for ty in [i32_ty, i64_ty, i32_ty] {
+        for ty in [i32_ty, i64_ty, fn_ty, i32_ty] {
             s.append_type(&src_ctx, ty).unwrap();
         }
-        for attr in [&ty_attr, &str_attr, &str_attr] {
+        for attr in [
+            &ty_attr,
+            &str_attr,
+            &vec_attr,
+            &sizes_attr,
+            &str_attr,
+            &neg_attr,
+            &zero_attr,
+            &dict_attr,
+            &fp_attr,
+        ] {
             s.append_attr(&src_ctx, attr).unwrap();
         }
         s.append_string("name");
         s.append_string("name");
         assert_eq!(
             s.tables.types_and_attrs.len(),
-            4,
+            12,
             "each distinct type and attribute must be stored once"
         );
-        assert_eq!(
-            s.tables.strings.len(),
-            1,
-            "each distinct string must be stored once"
-        );
+        // Each distinct string must be stored once.
+        expect![[r#"
+            [
+                "builtin",
+                "integer",
+                "function",
+                "type",
+                "string",
+                "hello",
+                "vec",
+                "operand_segment_sizes",
+                "dict",
+                "k",
+                "s",
+                "double",
+                "name",
+            ]
+        "#]]
+        .assert_debug_eq(&s.tables.strings);
         let bytes = s.finish();
 
         // A new context for deserialized values.
         let mut dst_ctx = Context::new();
-        let mut d = IRReader::try_new(&mut dst_ctx, &bytes).unwrap();
+        let mut d = IRReader::try_new(&bytes).unwrap();
+        assert!(
+            d.tables
+                .types_and_attrs
+                .iter()
+                .all(|entry| matches!(entry.state, TypeOrAttrState::NotDecoded)),
+            "types and attributes must be decoded only when first read"
+        );
 
         // Deserialize and compare.
         assert_eq!(d.read_u64().unwrap(), u64::MAX);
         assert_eq!(d.read_i64().unwrap(), i64::MIN);
         assert_eq!(d.read_i64().unwrap(), -1);
         assert_eq!(d.read_bytes().unwrap(), &[1, 2, 3]);
-        let tys: Vec<TypeHandle> = (0..3).map(|_| d.read_type(&mut dst_ctx).unwrap()).collect();
-        let attrs: Vec<AttrObj> = (0..3).map(|_| d.read_attr(&mut dst_ctx).unwrap()).collect();
+        let tys: Vec<TypeHandle> = (0..4).map(|_| d.read_type(&mut dst_ctx).unwrap()).collect();
+        let attrs: Vec<AttrObj> = (0..9).map(|_| d.read_attr(&mut dst_ctx).unwrap()).collect();
         let names: Vec<&str> = (0..2).map(|_| d.read_string().unwrap()).collect();
         assert!(d.at_input_end());
 
         let dst_i32: TypeHandle = IntegerType::get(&dst_ctx, 32, Signedness::Signed).into();
         let dst_i64: TypeHandle = IntegerType::get(&dst_ctx, 64, Signedness::Signless).into();
-        assert_eq!(tys, vec![dst_i32, dst_i64, dst_i32]);
+        let dst_fn: TypeHandle = FunctionType::get(&dst_ctx, vec![dst_i32], vec![dst_i64]).into();
+        assert_eq!(tys, vec![dst_i32, dst_i64, dst_fn, dst_i32]);
         let dst_ty_attr: AttrObj = Box::new(TypeAttr::new(dst_i32));
         let dst_str_attr: AttrObj = Box::new(StringAttr::new("hello".to_string()));
-        assert_eq!(attrs, vec![dst_ty_attr, dst_str_attr.clone(), dst_str_attr]);
+        let dst_vec_attr: AttrObj = Box::new(VecAttr::new(vec![
+            dst_ty_attr.clone(),
+            dst_str_attr.clone(),
+        ]));
+        let dst_sizes_attr: AttrObj = Box::new(OperandSegmentSizesAttr(vec![1, 2]));
+        let [dst_neg_attr, dst_zero_attr, dst_int_attr] = int_attrs(&dst_ctx);
+        let dst_dict_attr: AttrObj = Box::new(DictAttr::new(vec![
+            (Identifier::try_from("k").unwrap(), dst_int_attr),
+            (Identifier::try_from("s").unwrap(), dst_str_attr.clone()),
+        ]));
+        let dst_fp_attr: AttrObj = Box::new(FPDoubleAttr::from(1.5));
+        assert_eq!(
+            attrs,
+            vec![
+                dst_ty_attr,
+                dst_str_attr.clone(),
+                dst_vec_attr,
+                dst_sizes_attr,
+                dst_str_attr,
+                dst_neg_attr,
+                dst_zero_attr,
+                dst_dict_attr,
+                dst_fp_attr,
+            ]
+        );
         assert_eq!(names, vec!["name", "name"]);
     }
 
-    /// Test (de)serialization when types are nested.
+    /// Check that values and nested types (de)serialize within a table entry.
     #[test]
-    fn test_nesting() {
+    fn test_entry_contents() {
         let src_ctx = Context::new();
         let i32_ty: TypeHandle = IntegerType::get(&src_ctx, 32, Signedness::Signed).into();
 
@@ -936,6 +1386,14 @@ mod tests {
                 (-1i64).serialize(&src_ctx, w)?;
                 "name".to_string().serialize(&src_ctx, w)?;
                 Identifier::try_from("name")?.serialize(&src_ctx, w)?;
+                vec![1u32, 300].serialize(&src_ctx, w)?;
+                (Some(Identifier::try_from("name")?), None::<bool>).serialize(&src_ctx, w)?;
+                (true, -2i32).serialize(&src_ctx, w)?;
+                [7u16, 8, 9].serialize(&src_ctx, w)?;
+                Reading {
+                    temperature: Celsius(20),
+                }
+                .serialize(&src_ctx, w)?;
                 i32_ty.serialize(&src_ctx, w)
             })
             .unwrap();
@@ -944,11 +1402,15 @@ mod tests {
             2,
             "the nested type must get its own table entry"
         );
-        assert_eq!(
-            tables.strings.len(),
-            1,
-            "each distinct string must be stored once"
-        );
+        // Each distinct string must be stored once.
+        expect![[r#"
+            [
+                "name",
+                "builtin",
+                "integer",
+            ]
+        "#]]
+        .assert_debug_eq(&tables.strings);
 
         // Decode the entry into a new context.
         let mut dst_ctx = Context::new();
@@ -977,6 +1439,29 @@ mod tests {
         assert_eq!(
             Identifier::deserialize(&mut dst_ctx, &mut r).unwrap(),
             Identifier::try_from("name").unwrap()
+        );
+        assert_eq!(
+            Vec::<u32>::deserialize(&mut dst_ctx, &mut r).unwrap(),
+            vec![1, 300]
+        );
+        assert_eq!(
+            <(Option<Identifier>, Option<bool>)>::deserialize(&mut dst_ctx, &mut r).unwrap(),
+            (Some(Identifier::try_from("name").unwrap()), None)
+        );
+        assert_eq!(
+            <(bool, i32)>::deserialize(&mut dst_ctx, &mut r).unwrap(),
+            (true, -2)
+        );
+        assert_eq!(
+            <[u16; 3]>::deserialize(&mut dst_ctx, &mut r).unwrap(),
+            [7, 8, 9]
+        );
+        // Test a field `f: F` where `F::Parsed` is not `F`
+        assert_eq!(
+            Reading::deserialize(&mut dst_ctx, &mut r).unwrap(),
+            Reading {
+                temperature: Celsius(20)
+            }
         );
         let dst_i32: TypeHandle = IntegerType::get(&dst_ctx, 32, Signedness::Signed).into();
         assert_eq!(

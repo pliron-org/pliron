@@ -13,7 +13,8 @@ use crate::{
     common_traits::Verify,
     context::{Context, Ptr},
     identifier::Identifier,
-    input_err,
+    input_err, input_err_noloc,
+    irbuild::serde::{Deserialize, Deserializer, Serialize, Serializer},
     irfmt::{
         parsers::{number_as_string_parser, quoted_string_parser, spaced},
         printers::quoted,
@@ -32,9 +33,13 @@ use crate::{
 use alloc::{
     boxed::Box,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
-use core::hash::{Hash, Hasher};
+use core::{
+    hash::{Hash, Hasher},
+    num::NonZero,
+};
 use pliron::derive::{attr_interface_impl, pliron_attr};
 use rustc_apfloat::Float;
 use thiserror::Error;
@@ -46,7 +51,12 @@ use super::{
 };
 use crate::{op::Op, operation::Operation};
 
-#[pliron_attr(name = "builtin.identifier", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "builtin.identifier",
+    serde = "fields",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct IdentifierAttr(Identifier);
 
@@ -77,7 +87,7 @@ impl From<IdentifierAttr> for Identifier {
 
 /// An attribute containing a string.
 /// Similar to MLIR's [StringAttr](https://mlir.llvm.org/docs/Dialects/Builtin/#stringattr).
-#[pliron_attr(name = "builtin.string", verifier = "succ")]
+#[pliron_attr(name = "builtin.string", serde = "fields", verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct StringAttr(String);
 
@@ -145,7 +155,12 @@ impl Parsable for StringAttr {
 }
 
 /// A boolean attribute
-#[pliron_attr(name = "builtin.bool", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "builtin.bool",
+    serde = "fields",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct BoolAttr(bool);
 
@@ -230,6 +245,36 @@ impl From<IntegerAttr> for APInt {
     }
 }
 
+impl Serialize for IntegerAttr {
+    fn serialize(&self, ctx: &Context, w: &mut Serializer) -> Result<()> {
+        // 1. The type
+        self.ty.serialize(ctx, w)?;
+        // 2. The value's little-endian bytes, without its trailing zero bytes
+        let mut bytes = vec![0u8; self.val.bw().div_ceil(8)];
+        self.val.to_u8_slice(&mut bytes);
+        let len = bytes
+            .iter()
+            .rposition(|b| *b != 0)
+            .map_or(0, |last| last + 1);
+        w.append_bytes(&bytes[..len]);
+        Ok(())
+    }
+}
+
+impl Deserialize for IntegerAttr {
+    fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<Self> {
+        // 1. The type
+        let ty = TypedHandle::<IntegerType>::deserialize(ctx, r)?;
+        let width = ty.deref(ctx).width() as usize;
+        // 2. The value's little-endian bytes, without its trailing zero bytes
+        let bytes = r.read_bytes()?;
+        let Some(bw) = NonZero::new(width).filter(|_| bytes.len() <= width.div_ceil(8)) else {
+            return input_err_noloc!(IntegerAttrBitwidthErr);
+        };
+        Ok(IntegerAttr::new(ty, APInt::from_u8_slice(bytes, bw)))
+    }
+}
+
 impl Parsable for IntegerAttr {
     type Arg = ();
     type Parsed = Self;
@@ -282,7 +327,12 @@ impl MaterializableAttr for IntegerAttr {
     }
 }
 
-#[pliron_attr(name = "builtin.half", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "builtin.half",
+    serde = "text",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(Clone, Debug)]
 /// An attribute that is a half-precision (16-bit) floating-point number.
 pub struct FPHalfAttr(pub apfloat::Half);
@@ -333,7 +383,12 @@ impl FloatAttr for FPHalfAttr {
     }
 }
 
-#[pliron_attr(name = "builtin.bfloat", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "builtin.bfloat",
+    serde = "text",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(Clone, Debug)]
 /// An attribute that is a brain floating-point (bfloat16) number.
 pub struct FPBFloatAttr(pub apfloat::BFloat);
@@ -384,7 +439,12 @@ impl FloatAttr for FPBFloatAttr {
     }
 }
 
-#[pliron_attr(name = "builtin.single", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "builtin.single",
+    serde = "text",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(Clone, Debug)]
 /// An attribute that is a single-precision floating-point number.
 pub struct FPSingleAttr(pub apfloat::Single);
@@ -447,7 +507,12 @@ impl FloatAttr for FPSingleAttr {
     }
 }
 
-#[pliron_attr(name = "builtin.double", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "builtin.double",
+    serde = "text",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(Clone, Debug)]
 /// An attribute that is a double-precision floating-point number.
 pub struct FPDoubleAttr(pub apfloat::Double);
@@ -544,7 +609,7 @@ impl MaterializableAttr for FPDoubleAttr {
 
 /// An attribute that is a dictionary of other attributes.
 /// Similar to MLIR's [DictionaryAttr](https://mlir.llvm.org/docs/Dialects/Builtin/#dictionaryattr),
-#[pliron_attr(name = "builtin.dict", verifier = "succ")]
+#[pliron_attr(name = "builtin.dict", serde = "fields", verifier = "succ")]
 #[derive(PartialEq, Clone, Eq, Debug, Hash)]
 pub struct DictAttr(pub AttributeDict);
 
@@ -606,7 +671,11 @@ impl DictAttr {
 }
 
 /// A vector of other attributes.
-#[pliron_attr(name = "builtin.vec", format = "`[` vec($0, CharSpace(`,`)) `]`")]
+#[pliron_attr(
+    name = "builtin.vec",
+    serde = "fields",
+    format = "`[` vec($0, CharSpace(`,`)) `]`"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct VecAttr(pub Vec<AttrObj>);
 
@@ -624,7 +693,7 @@ impl Verify for VecAttr {
 
 /// Represent attributes that only have meaning from their existence.
 /// See [UnitAttr](https://mlir.llvm.org/docs/Dialects/Builtin/#unitattr) in MLIR.
-#[pliron_attr(name = "builtin.unit", format, verifier = "succ")]
+#[pliron_attr(name = "builtin.unit", serde = "fields", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Default, Hash)]
 pub struct UnitAttr;
 
@@ -636,7 +705,12 @@ impl UnitAttr {
 
 /// An attribute that does nothing but hold a Type.
 /// Same as MLIR's [TypeAttr](https://mlir.llvm.org/docs/Dialects/Builtin/#typeattr).
-#[pliron_attr(name = "builtin.type", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "builtin.type",
+    serde = "fields",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct TypeAttr(TypeHandle);
 
@@ -675,6 +749,7 @@ impl TypedAttrInterface for TypeAttr {
 /// [operand segment](crate::builtin::op_interfaces::OperandSegmentInterface).
 #[pliron_attr(
     name = "builtin.operand_segment_sizes",
+    serde = "fields",
     format = "`[` vec($0, CharSpace(`,`)) `]`",
     verifier = "succ"
 )]
@@ -690,7 +765,7 @@ crate::dict_key!(
 /// Given names management for [Operation] results
 /// and [BasicBlock](crate::basic_block::BasicBlock) arguments.
 /// See [given_names](crate::builtin::given_names) for utility functions around this.
-#[pliron_attr(name = "builtin.given_names", verifier = "succ")]
+#[pliron_attr(name = "builtin.given_names", serde = "fields", verifier = "succ")]
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct GivenNamesAttr {
     names: Vec<Option<Identifier>>,

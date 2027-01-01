@@ -253,7 +253,7 @@ macro_rules! empty_printable_parsable {
 }
 
 // `ir_entity_in_type_or_attr` must report an error: the attribute holds a `Ptr<Operation>`.
-#[pliron_attr(name = "test.op_ptr_attr", verifier = "succ")]
+#[pliron_attr(name = "test.op_ptr_attr", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct OpPtrAttr {
     target: Ptr<Operation>,
@@ -262,7 +262,7 @@ empty_printable_parsable!(OpPtrAttr, Self);
 
 // `ir_entity_in_type_or_attr` must report an error: each `Value` holds a `Ptr<Operation>` or a
 // `Ptr<BasicBlock>`.
-#[pliron_type(name = "test.values_type", verifier = "succ")]
+#[pliron_type(name = "test.values_type", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Eq, Debug, Hash)]
 struct ValuesType {
     values: Vec<Value>,
@@ -270,7 +270,7 @@ struct ValuesType {
 empty_printable_parsable!(ValuesType, TypedHandle<Self>);
 
 // `ir_entity_in_type_or_attr` must report an error: an `Op` holds its `Ptr<Operation>`.
-#[pliron_attr(name = "test.op_attr", verifier = "succ")]
+#[pliron_attr(name = "test.op_attr", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Clone, Hash)]
 struct OpAttr {
     constant: ConstantOp,
@@ -284,7 +284,7 @@ impl core::fmt::Debug for OpAttr {
 empty_printable_parsable!(OpAttr, Self);
 
 // `ir_entity_in_type_or_attr` must report an error: the attribute holds a `Ptr<BasicBlock>`.
-#[pliron_attr(name = "test.block_ptr_attr", verifier = "succ")]
+#[pliron_attr(name = "test.block_ptr_attr", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct BlockPtrAttr {
     target: Ptr<BasicBlock>,
@@ -293,7 +293,7 @@ empty_printable_parsable!(BlockPtrAttr, Self);
 
 // `ir_entity_in_type_or_attr` must report an error: the type holds a `Ptr<Region>` in an
 // `Option`.
-#[pliron_type(name = "test.region_ptr_type", verifier = "succ")]
+#[pliron_type(name = "test.region_ptr_type", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Eq, Debug, Hash)]
 struct RegionPtrType {
     region: Option<Ptr<Region>>,
@@ -301,7 +301,7 @@ struct RegionPtrType {
 empty_printable_parsable!(RegionPtrType, TypedHandle<Self>);
 
 // `ir_entity_in_type_or_attr` must not report an error: `PhantomData` holds nothing.
-#[pliron_attr(name = "test.phantom_attr", verifier = "succ")]
+#[pliron_attr(name = "test.phantom_attr", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct PhantomAttr {
     marker: PhantomData<Ptr<Operation>>,
@@ -313,7 +313,7 @@ empty_printable_parsable!(PhantomAttr, Self);
 struct Marker<T>(PhantomData<T>);
 
 // `ir_entity_in_type_or_attr` must not report an error: `Marker` stores no `Ptr<Operation>`.
-#[pliron_attr(name = "test.marker_attr", verifier = "succ")]
+#[pliron_attr(name = "test.marker_attr", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct MarkerAttr {
     marker: Marker<Ptr<Operation>>,
@@ -336,7 +336,7 @@ struct Indirect<T: Storage> {
 }
 
 // `ir_entity_in_type_or_attr` must report an error: `<() as Storage>::Data` is `Ptr<Operation>`.
-#[pliron_attr(name = "test.indirect_attr", verifier = "succ")]
+#[pliron_attr(name = "test.indirect_attr", serde = "text", verifier = "succ")]
 #[derive(PartialEq, Clone, Debug, Hash)]
 struct IndirectAttr {
     indirect: Indirect<()>,

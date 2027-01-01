@@ -248,7 +248,13 @@ impl GlobalOp {
 }
 
 /// An opaque pointer
-#[pliron_type(name = "test.ptr", format, generate_get = true, verifier = "succ")]
+#[pliron_type(
+    name = "test.ptr",
+    serde = "text",
+    format,
+    generate_get = true,
+    verifier = "succ"
+)]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct PointerType;
 

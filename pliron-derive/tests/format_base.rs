@@ -105,8 +105,8 @@ enum Enum {
     WithVec {
         a: Vec<u64>,
     },
-    #[format("`<` opt($0) `;` vec($1, CharSpace(`,`)) `>`")]
     WithOptTuple(Option<u64>, Vec<u64>),
+    IntPair(u64, u64),
 }
 
 #[test]
@@ -172,7 +172,15 @@ fn enum_test() {
 
     let test_ty = Enum::WithOptTuple(Some(42), vec![1, 2, 3]);
     let printed = test_ty.disp(ctx).to_string();
-    assert_eq!("WithOptTuple<42;1, 2, 3>", &printed);
+    assert_eq!("WithOptTuple(some(42),[1, 2, 3])", &printed);
+
+    let res = parse_from_str(Enum::parser(()), ctx, &printed).expect_ok(ctx);
+
+    assert_eq!(res.disp(ctx).to_string(), printed);
+
+    let test_ty = Enum::IntPair(1, 2);
+    let printed = test_ty.disp(ctx).to_string();
+    assert_eq!("IntPair(1,2)", &printed);
 
     let res = parse_from_str(Enum::parser(()), ctx, &printed).expect_ok(ctx);
 
@@ -414,10 +422,12 @@ fn vec_field() {
     assert_eq!(res.disp(ctx).to_string(), printed);
 }
 
-#[format("`<` opt($a) `;` vec($b, Char(`,`)) `>`")]
+/// Option, Vec, tuple and array fields in their canonical syntax.
+#[format]
 struct OptAndVec {
     a: Option<u64>,
-    b: Vec<u64>,
+    b: Vec<(u64, bool)>,
+    c: [i8; 2],
 }
 
 #[test]
@@ -425,19 +435,24 @@ fn opt_and_vec() {
     let ctx = &mut Context::new();
     let test_ty = OptAndVec {
         a: Some(42),
-        b: vec![1, 2, 3],
+        b: vec![(1, true), (2, false)],
+        c: [-1, 2],
     };
 
     let printed = test_ty.disp(ctx).to_string();
-    assert_eq!("<42;1,2,3>", &printed);
+    assert_eq!("{a=some(42),b=[(1, true), (2, false)],c=[-1, 2]}", &printed);
 
     let res = parse_from_str(OptAndVec::parser(()), ctx, &printed).expect_ok(ctx);
     assert_eq!(res.disp(ctx).to_string(), printed);
 
     // Test empty vector
-    let test_ty = OptAndVec { a: None, b: vec![] };
+    let test_ty = OptAndVec {
+        a: None,
+        b: vec![],
+        c: [0, 0],
+    };
     let printed = test_ty.disp(ctx).to_string();
-    assert_eq!("<;>", &printed);
+    assert_eq!("{a=none,b=[],c=[0, 0]}", &printed);
 
     let res = parse_from_str(OptAndVec::parser(()), ctx, &printed).expect_ok(ctx);
     assert_eq!(res.disp(ctx).to_string(), printed);

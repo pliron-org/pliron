@@ -25,7 +25,7 @@ use pliron::{
     combine::{self, Parser, choice, parser::char::spaces},
     common_traits::Verify,
     context::{Context, Ptr},
-    derive::{attr_interface_impl, format, pliron_attr},
+    derive::{Deserialize, Serialize, attr_interface_impl, format, pliron_attr},
     dict_key,
     identifier::Identifier,
     impl_printable_for_display, input_error,
@@ -52,7 +52,12 @@ use bitflags::bitflags;
 /// "nsw" and "nuw" bits indicate that the operation is guaranteed to not overflow
 /// (in the signed or unsigned case, respectively). This gives the optimizer more information
 ///  and can be used for things like C signed integer values, which are undefined on overflow.
-#[pliron_attr(name = "llvm.integer_overlflow_flags", format, verifier = "succ")]
+#[pliron_attr(
+    name = "llvm.integer_overlflow_flags",
+    serde = "fields",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Default, Hash)]
 pub struct IntegerOverflowFlagsAttr {
     pub nsw: bool,
@@ -74,7 +79,7 @@ bitflags! {
     }
 }
 
-#[pliron_attr(name = "llvm.fast_math_flags", verifier = "succ")]
+#[pliron_attr(name = "llvm.fast_math_flags", serde = "text", verifier = "succ")]
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
 pub struct FastmathFlagsAttr(pub FastmathFlags);
 
@@ -164,7 +169,7 @@ impl GepNoWrapFlags {
     }
 }
 
-#[pliron_attr(name = "llvm.gep_no_wrap_flags", verifier = "succ")]
+#[pliron_attr(name = "llvm.gep_no_wrap_flags", serde = "text", verifier = "succ")]
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
 pub struct GepNoWrapFlagsAttr(pub GepNoWrapFlags);
 
@@ -239,7 +244,12 @@ impl Parsable for GepNoWrapFlagsAttr {
     }
 }
 
-#[pliron_attr(name = "llvm.icmp_predicate", verifier = "succ", format)]
+#[pliron_attr(
+    name = "llvm.icmp_predicate",
+    serde = "fields",
+    verifier = "succ",
+    format
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub enum ICmpPredicateAttr {
     EQ,
@@ -254,7 +264,12 @@ pub enum ICmpPredicateAttr {
     UGE,
 }
 
-#[pliron_attr(name = "llvm.fcmp_predicate", format, verifier = "succ")]
+#[pliron_attr(
+    name = "llvm.fcmp_predicate",
+    serde = "fields",
+    format,
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub enum FCmpPredicateAttr {
     False,
@@ -277,7 +292,7 @@ pub enum FCmpPredicateAttr {
 
 /// An index for a GEP can be either a constant or an SSA operand.
 /// Contrary to its name, this isn't an [Attribute][pliron::attribute::Attribute].
-#[derive(PartialEq, Eq, Clone, Debug, Hash)]
+#[derive(PartialEq, Eq, Clone, Debug, Hash, Serialize, Deserialize)]
 #[format]
 pub enum GepIndexAttr {
     /// This GEP index is a raw u32 compile time constant
@@ -288,6 +303,7 @@ pub enum GepIndexAttr {
 
 #[pliron_attr(
     name = "llvm.gep_indices",
+    serde = "fields",
     format = "`[` vec($0, CharSpace(`,`)) `]`",
     verifier = "succ"
 )]
@@ -295,7 +311,11 @@ pub enum GepIndexAttr {
 pub struct GepIndicesAttr(pub Vec<GepIndexAttr>);
 
 /// An attribute that contains a list of case values for a switch operation.
-#[pliron_attr(name = "llvm.case_values", format = "`[` vec($0, CharSpace(`,`)) `]`")]
+#[pliron_attr(
+    name = "llvm.case_values",
+    serde = "fields",
+    format = "`[` vec($0, CharSpace(`,`)) `]`"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct CaseValuesAttr(pub Vec<IntegerAttr>);
 
@@ -319,7 +339,7 @@ impl Verify for CaseValuesAttr {
     }
 }
 
-#[pliron_attr(name = "llvm.linkage", format, verifier = "succ")]
+#[pliron_attr(name = "llvm.linkage", serde = "fields", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub enum LinkageAttr {
     ExternalLinkage,
@@ -343,23 +363,34 @@ pub enum LinkageAttr {
 
 #[pliron_attr(
     name = "llvm.insert_extract_value_indices",
+    serde = "fields",
     format = "`[` vec($0, CharSpace(`,`)) `]`",
     verifier = "succ"
 )]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct InsertExtractValueIndicesAttr(pub Vec<u32>);
 
-#[pliron_attr(name = "llvm.align", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "llvm.align",
+    serde = "fields",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct AlignmentAttr(pub u32);
 
 /// Address space of a pointer or global, corresponding to LLVM's `addrspace(N)`.
-#[pliron_attr(name = "llvm.addrspace", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "llvm.addrspace",
+    serde = "fields",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct AddressSpaceAttr(pub u32);
 
 /// The "zero" value of a type: a null pointer, or an all-zero-bits aggregate.
-#[pliron_attr(name = "llvm.zero", format = "$0", verifier = "succ")]
+#[pliron_attr(name = "llvm.zero", serde = "fields", format = "$0", verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct ZeroAttr(pub TypeHandle);
 
@@ -371,7 +402,12 @@ impl TypedAttrInterface for ZeroAttr {
 }
 
 /// The `undef` value of a type.
-#[pliron_attr(name = "llvm.undef", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "llvm.undef",
+    serde = "fields",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct UndefAttr(pub TypeHandle);
 
@@ -390,7 +426,12 @@ impl MaterializableAttr for UndefAttr {
 }
 
 /// The `poison` value of a type.
-#[pliron_attr(name = "llvm.poison", format = "$0", verifier = "succ")]
+#[pliron_attr(
+    name = "llvm.poison",
+    serde = "fields",
+    format = "$0",
+    verifier = "succ"
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub struct PoisonAttr(pub TypeHandle);
 
@@ -411,6 +452,7 @@ impl MaterializableAttr for PoisonAttr {
 /// An attribute containing a sequence of bytes: LLVM's `ConstantDataArray` of `i8`s.
 #[pliron_attr(
     name = "llvm.bytes",
+    serde = "fields",
     format = "`[` vec($0, CharSpace(`,`)) `]`",
     verifier = "succ"
 )]
@@ -465,7 +507,11 @@ impl OutlinedAttr for BytesAttr {
 impl PrintOnceAttr for BytesAttr {}
 
 /// A vector constant all of whose elements are `element`: LLVM's `splat (...)`
-#[pliron_attr(name = "llvm.splat", format = "`<` $element ` : ` $ty `>`")]
+#[pliron_attr(
+    name = "llvm.splat",
+    serde = "text",
+    format = "`<` $element ` : ` $ty `>`"
+)]
 #[derive(Clone, Debug)]
 pub struct SplatAttr {
     element: Box<dyn TypedAttrInterface>,
@@ -548,6 +594,7 @@ impl Verify for SplatAttr {
 /// The address of a global variable or a function, LLVM's `ptr @symbol`.
 #[pliron_attr(
     name = "llvm.symbol_addr",
+    serde = "fields",
     format = "`<@` $symbol ` : ` $ty `>`",
     verifier = "succ"
 )]
@@ -587,6 +634,7 @@ impl TypedAttrInterface for SymbolAddrAttr {
 /// (and their `Data` variants)
 #[pliron_attr(
     name = "llvm.aggregate",
+    serde = "text",
     format = "`<[` vec($elements, CharSpace(`,`)) `] : ` $ty `>`"
 )]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
@@ -708,7 +756,12 @@ impl Verify for AggregateAttr {
 }
 
 /// Memory ordering for an atomic operation
-#[pliron_attr(name = "llvm.atomic_ordering", verifier = "succ", format)]
+#[pliron_attr(
+    name = "llvm.atomic_ordering",
+    serde = "fields",
+    verifier = "succ",
+    format
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub enum AtomicOrderingAttr {
     Monotonic,
@@ -719,7 +772,12 @@ pub enum AtomicOrderingAttr {
 }
 
 /// The kind of an LLVM `atomicrmw` operation.
-#[pliron_attr(name = "llvm.atomic_rmw_kind", verifier = "succ", format)]
+#[pliron_attr(
+    name = "llvm.atomic_rmw_kind",
+    serde = "fields",
+    verifier = "succ",
+    format
+)]
 #[derive(PartialEq, Eq, Clone, Debug, Hash)]
 pub enum AtomicRmwKindAttr {
     Xchg,
@@ -740,7 +798,7 @@ pub enum AtomicRmwKindAttr {
 }
 
 /// Synchronization scope of an atomic operation
-#[pliron_attr(name = "llvm.sync_scope", verifier = "succ", format)]
+#[pliron_attr(name = "llvm.sync_scope", serde = "fields", verifier = "succ", format)]
 #[derive(PartialEq, Eq, Clone, Debug, Default, Hash)]
 pub enum SyncScopeAttr {
     /// Synchronizes with all other threads in the system.
@@ -766,6 +824,7 @@ impl SyncScopeAttr {
 
 #[pliron_attr(
     name = "llvm.shuffle_vector_mask",
+    serde = "fields",
     format = "`[` vec($0, CharSpace(`,`)) `]`",
     verifier = "succ"
 )]

@@ -10,10 +10,11 @@ use pliron::{
     combine::{Parser, between, optional, token},
     common_traits::Verify,
     context::Context,
-    derive::{format, pliron_type, type_interface_impl},
+    derive::{Deserialize, Serialize, format, pliron_type, type_interface_impl},
     dict_key,
     identifier::Identifier,
     input_err_noloc,
+    irbuild::serde::{Deserialize, Deserializer},
     irfmt::{
         parsers::{delimited_list_parser, location, spaced, type_parser},
         printers::{enclosed, list_with_sep},
@@ -27,7 +28,7 @@ use pliron::{
 use thiserror::Error;
 
 /// Layout of an LLVM struct type.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[format]
 pub enum StructLayout {
     #[default]
@@ -62,7 +63,7 @@ impl From<StructLayout> for bool {
 ///      Recursive types may be created by first creating an opaque struct
 ///      and later setting its body.
 #[pliron_type(name = "llvm.struct")]
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub struct StructType {
     name: Option<Identifier>,
     body: Option<(Vec<TypeHandle>, StructLayout)>,
@@ -342,11 +343,33 @@ impl Parsable for StructType {
 
 impl Eq for StructType {}
 
+impl Deserialize for StructType {
+    fn deserialize(ctx: &mut Context, r: &mut Deserializer) -> Result<TypedHandle<Self>> {
+        match Option::<Identifier>::deserialize(ctx, r)? {
+            Some(name) => {
+                let handle = StructType::get_named(ctx, name.clone(), None)?;
+                // Publish the struct before its body is read, to allow the body to refer to it.
+                r.publish_type(handle.into())?;
+                let body = Option::<(Vec<TypeHandle>, StructLayout)>::deserialize(ctx, r)?;
+                StructType::get_named(ctx, name, body)
+            }
+            None => {
+                let Some(body) = Option::<(Vec<TypeHandle>, StructLayout)>::deserialize(ctx, r)?
+                else {
+                    return input_err_noloc!(StructErr::OpaqueAndAnonymousErr);
+                };
+                Ok(StructType::get_unnamed(ctx, body))
+            }
+        }
+    }
+}
+
 /// A pointer, corresponding to LLVM's pointer type. It is opaque (carries no
 /// pointee type) but carries an address space. The address space is always
 /// printed, e.g. `llvm.ptr (0)` or `llvm.ptr (1)`.
 #[pliron_type(
     name = "llvm.ptr",
+    serde = "fields",
     generate_get = true,
     format = "`(` $address_space `)`",
     verifier = "succ"
@@ -366,6 +389,7 @@ impl PointerType {
 /// Array type, corresponding to LLVM's array type.
 #[pliron_type(
     name = "llvm.array",
+    serde = "fields",
     generate_get = true,
     format = "`[` $size ` x ` $elem `]`",
     verifier = "succ"
@@ -388,12 +412,19 @@ impl ArrayType {
     }
 }
 
-#[pliron_type(name = "llvm.void", generate_get = true, format, verifier = "succ")]
+#[pliron_type(
+    name = "llvm.void",
+    serde = "fields",
+    generate_get = true,
+    format,
+    verifier = "succ"
+)]
 #[derive(Hash, PartialEq, Eq, Debug)]
 pub struct VoidType;
 
 #[pliron_type(
     name = "llvm.func",
+    serde = "fields",
     generate_get = true,
     format = "`<` $res `(` vec($args, CharSpace(`,`)) `) variadic = ` $is_var_arg `>`",
     verifier = "succ"
@@ -435,7 +466,7 @@ impl FunctionTypeInterface for FuncType {
 
 /// Kind of vector type: fixed or scalable.
 /// See LLVM language reference for semantic details.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[format]
 pub enum VectorTypeKind {
     Fixed,
@@ -444,6 +475,7 @@ pub enum VectorTypeKind {
 
 #[pliron_type(
     name = "llvm.vector",
+    serde = "fields",
     generate_get = true,
     format = "`<` $kind ` x ` $num_elems ` x ` $elem_ty `>`",
     verifier = "succ"
@@ -590,7 +622,7 @@ mod tests {
     /// This used to be in LLVM earlier, but the latest version
     /// is now type-erased (https://llvm.org/docs/OpaquePointers.html)
     #[verify_succ]
-    #[pliron_type(name = "llvm.typed_ptr", generate_get = true)]
+    #[pliron_type(name = "llvm.typed_ptr", serde = "fields", generate_get = true)]
     #[derive(Hash, PartialEq, Eq, Debug)]
     pub struct TypedPointerType {
         to: TypeHandle,

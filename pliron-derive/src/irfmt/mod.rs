@@ -506,6 +506,9 @@ pub(crate) fn canonical_format_for_structs(input: &FmtData, span: Span) -> syn::
                 elems.push(Elem::new_var(field));
             }
             FieldIdent::Unnamed(field) => {
+                if i > 0 {
+                    elems.push(Elem::new_lit(","));
+                }
                 elems.push(Elem::new_unnamed_var(*field));
             }
         }
